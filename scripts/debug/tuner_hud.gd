@@ -199,33 +199,21 @@ func _on_prompt_updated(msg: String, color: Color) -> void:
 
 
 func _apply_break_preset(preset: String) -> void:
-	if wave_surface == null:
-		return
+	var spot_id := "DAWN_REEF"
 	match preset:
-		"PIPELINE":
-			wave_surface.base_height = 5.4
-			wave_surface.face_width = 14.5
-			wave_surface.peel_speed = 11.8
-			wave_surface.lip_throw_x = 4.6
-			wave_surface.lip_drop_y = 4.2
-			wave_surface.chop_amplitude = 0.09
-			show_banner("PIPELINE — 18 FT HOLLOW BARRELS", Color(0.65, 0.95, 1.0), 2.0)
-		"TRESTLES":
-			wave_surface.base_height = 4.0
-			wave_surface.face_width = 15.5
-			wave_surface.peel_speed = 10.6
-			wave_surface.lip_throw_x = 3.2
-			wave_surface.lip_drop_y = 2.9
-			wave_surface.chop_amplitude = 0.06
-			show_banner("LOWERS — HIGH-PERFORMANCE CARVE & AIR WALL", Color(0.65, 0.98, 0.82), 2.0)
-		"TEAHUPOO":
-			wave_surface.base_height = 6.8
-			wave_surface.face_width = 16.0
-			wave_surface.peel_speed = 13.0
-			wave_surface.lip_throw_x = 5.8
-			wave_surface.lip_drop_y = 5.2
-			wave_surface.chop_amplitude = 0.13
-			show_banner("TEAHUPO'O — HEAVY SLAB BARRELS", Color(1.0, 0.68, 0.38), 2.0)
+		"DAWN REEF", "PIPELINE", "DAWN_REEF":
+			spot_id = "DAWN_REEF"
+		"EMERALD PT", "TRESTLES", "EMERALD_POINT":
+			spot_id = "EMERALD_POINT"
+		"SUNSET SLAB", "TEAHUPOO", "SUNSET_SLAB":
+			spot_id = "SUNSET_SLAB"
+
+	var spot := SurfSpotConfig.get_spot(spot_id)
+	if _game_loop != null:
+		_game_loop.apply_surf_spot(spot_id, false)
+	elif wave_surface != null:
+		wave_surface.apply_spot(spot)
+	show_banner("%s — %s" % [spot.display_name.to_upper(), spot.subtitle.to_upper()], Color(0.70, 0.96, 1.0), 2.2)
 
 
 func _build_ui() -> void:
@@ -430,10 +418,10 @@ func _build_ui() -> void:
 	vbox.add_child(board_row)
 
 	# 3 Iconic Surf Areas
-	vbox.add_child(_make_label("SURF AREA", 14, Color(0.98, 0.88, 0.55)))
+	vbox.add_child(_make_label("SURF AREA (3 ZONES)", 14, Color(0.98, 0.88, 0.55)))
 	var break_row := HBoxContainer.new()
 	break_row.add_theme_constant_override("separation", 6)
-	for br in ["PIPELINE", "TRESTLES", "TEAHUPOO"]:
+	for br in ["DAWN REEF", "EMERALD PT", "SUNSET SLAB"]:
 		var br_btn := Button.new()
 		br_btn.text = br
 		br_btn.size_flags_horizontal = Control.SIZE_EXPAND_FILL

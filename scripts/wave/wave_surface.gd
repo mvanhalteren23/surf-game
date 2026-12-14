@@ -59,6 +59,22 @@ func set_swell_seed(new_seed: int) -> void:
 	advance_set_wave()
 
 
+func apply_spot(spot: SurfSpotConfig) -> void:
+	if spot == null:
+		return
+	base_height = spot.base_height
+	face_width = spot.face_width
+	peel_speed = spot.peel_speed
+	lip_throw_x = spot.lip_throw_x
+	lip_drop_y = spot.lip_drop_y
+	open_shoulder_length = spot.open_shoulder_length
+	closeout_length = spot.closeout_length
+	wave_complexity = spot.wave_complexity
+	chop_amplitude = spot.chop_amplitude
+	backwash_amplitude = spot.backwash_amplitude
+	wind_strength = spot.wind_strength
+
+
 func reset_time() -> void:
 	elapsed_time = 0.0
 	_wave_set_index = 0

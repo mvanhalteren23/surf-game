@@ -31,6 +31,10 @@ const CATALOG: Dictionary = {
 	# Barrel & Entry Milestones
 	"CLEAN_TUBE_EXIT": {"label": "CLEAN TUBE EXIT", "category": "BARREL", "points": 750, "commit": 1.05, "maneuver": 0.95, "special_gain": 0.34},
 	"TUBE_SPIT_BOOST": {"label": "TUBE SPIT BOOST", "category": "BARREL", "points": 1100, "commit": 1.28, "maneuver": 1.15, "special_gain": 0.45},
+
+	# Lineup Hazard Bonuses
+	"CLOSE_CALL_DODGE": {"label": "CLOSE CALL DODGE", "category": "HAZARD", "points": 280, "commit": 0.35, "maneuver": 0.45, "special_gain": 0.14},
+	"AIR_OVER_HAZARD": {"label": "AIR OVER OBSTACLE", "category": "HAZARD", "points": 550, "commit": 0.65, "maneuver": 0.85, "special_gain": 0.24},
 }
 
 const SPECIAL_DURATION_SEC: float = 9.0

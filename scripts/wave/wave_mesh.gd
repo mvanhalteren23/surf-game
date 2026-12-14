@@ -64,6 +64,17 @@ func _sync_shader_uniforms() -> void:
 		_shader_mat.set_shader_parameter(k, uniforms[k])
 
 
+func apply_spot_palette(spot: SurfSpotConfig) -> void:
+	if _shader_mat == null or spot == null:
+		return
+	_shader_mat.set_shader_parameter("deep_trough_color", spot.deep_trough_color)
+	_shader_mat.set_shader_parameter("mid_face_color", spot.mid_face_color)
+	_shader_mat.set_shader_parameter("hollow_slab_color", spot.hollow_slab_color)
+	_shader_mat.set_shader_parameter("offshore_deep_color", spot.offshore_deep_color)
+	_shader_mat.set_shader_parameter("sss_turquoise", spot.sss_turquoise)
+	_shader_mat.set_shader_parameter("golden_glint_color", spot.golden_glint_color)
+
+
 func _build_static_ocean_mesh() -> ArrayMesh:
 	var verts := PackedVector3Array()
 	var normals := PackedVector3Array()

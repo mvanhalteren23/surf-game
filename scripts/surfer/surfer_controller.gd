@@ -367,6 +367,20 @@ func trigger_special_action() -> void:
 	_on_special_triggered()
 
 
+func award_hazard_bonus(bonus_id: String, display_label: String, _base_points: int, _special_gain: float) -> void:
+	var res := trick_system.register_maneuver(bonus_id, 1.0)
+	res["label"] = display_label
+	_vibrate(24)
+	if vfx != null:
+		vfx.emit_burst(14)
+	_emit_trick_feedback(res)
+
+
+func trigger_hazard_wipeout(reason: String) -> void:
+	if state != State.WIPEOUT:
+		_enter_wipeout(reason)
+
+
 func _vibrate(ms: int) -> void:
 	if enable_haptics:
 		Input.vibrate_handheld(ms)

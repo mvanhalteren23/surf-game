@@ -1,4 +1,4 @@
-[gd_scene load_steps=18 format=3]
+[gd_scene load_steps=19 format=3]
 
 [ext_resource type="Script" path="res://scripts/game_loop.gd" id="1_loop"]
 [ext_resource type="Script" path="res://scripts/wave/wave_surface.gd" id="2_wave_surf"]
@@ -14,6 +14,7 @@
 [ext_resource type="Script" path="res://scripts/audio/audio_controller.gd" id="12_audio"]
 [ext_resource type="Texture2D" path="res://assets/sky/dawn_patrol_beach_sky.jpg" id="13_skytex"]
 [ext_resource type="Script" path="res://scripts/world/coastal_backdrop.gd" id="14_coast"]
+[ext_resource type="Script" path="res://scripts/world/hazard_manager.gd" id="15_hazards"]
 
 [sub_resource type="PanoramaSkyMaterial" id="SkyMat_1"]
 panorama = ExtResource("13_skytex")
@@ -61,6 +62,11 @@ follow_target = NodePath("../SurferController")
 [node name="CoastalBackdrop" type="Node3D" parent="." node_paths=PackedStringArray("follow_target")]
 script = ExtResource("14_coast")
 follow_target = NodePath("../SurferController")
+
+[node name="HazardManager" type="Node3D" parent="." node_paths=PackedStringArray("wave_surface", "surfer")]
+script = ExtResource("15_hazards")
+wave_surface = NodePath("../WaveSurface")
+surfer = NodePath("../SurferController")
 
 [node name="SurferController" type="Node3D" parent="." node_paths=PackedStringArray("wave_surface", "touch_controls")]
 script = ExtResource("4_surfer")

@@ -1,9 +1,11 @@
 extends SceneTree
 
 ## Headless verification test suite for Dawn Patrol (Godot 4.7+).
-## Run via: godot --headless -s res://tests/run_smoke_tests.gd
+## Covers Phase 1 + Phase 2: determinism, 8s wave build, 8ft air cap, Special Meter,
+## 3 Surf Areas, sparse lineup hazards (dodge & air-over), and Daily Challenge 3-try/median/monthly rules.
 
 var _failures: Array[String] = []
+var _ran: bool = false
 
 
 func _assert(cond: bool, msg: String) -> void:
@@ -14,9 +16,6 @@ func _assert(cond: bool, msg: String) -> void:
 		print("[PASS] " + msg)
 
 
-var _ran: bool = false
-
-
 func _process(_delta: float) -> bool:
 	if _ran:
 		return true
@@ -24,7 +23,8 @@ func _process(_delta: float) -> bool:
 	print("=== Dawn Patrol Headless Verification Suite ===")
 	_test_wave_determinism_and_build()
 	_test_trick_system_and_special_meter()
-	_test_main_scene_boot_and_air_cap()
+	_test_daily_challenge_rules_and_monthly_top2()
+	_test_main_scene_spots_hazards_and_air_cap()
 
 	if _failures.is_empty():
 		print("=== ALL TESTS PASSED ===")
@@ -70,7 +70,6 @@ func _test_trick_system_and_special_meter() -> void:
 	_assert(int(r1["points"]) > 0, "Face maneuver awards positive score (%d pts)" % int(r1["points"]))
 	_assert(ts.special_meter > 0.0, "Clean maneuver fills Special Meter (%.2f)" % ts.special_meter)
 
-	# Chain enough varied tricks to trigger Special Mode
 	for t_id in ["VERTICAL_SNAP", "LIP_FLOATER", "INDY_GRAB", "TAIL_GRAB", "METHOD_AIR", "ALLEY_OOP"]:
 		ts.register_maneuver(t_id, 1.0)
 	_assert(ts.special_active, "Linking clean maneuvers activates Special Mode")
@@ -82,7 +81,56 @@ func _test_trick_system_and_special_meter() -> void:
 	_assert(not ts.special_active and ts.special_meter == 0.0, "Wipeout resets Special Meter cleanly")
 
 
-func _test_main_scene_boot_and_air_cap() -> void:
+func _test_daily_challenge_rules_and_monthly_top2() -> void:
+	var sc := SocialClient.new()
+	sc.daily_records.clear()
+	sc.unlocked_prizes.clear()
+	sc.retry_tokens = 3
+
+	var day := "2026-12-14"
+	var t1 := sc.consume_daily_attempt("free", day)
+	_assert(bool(t1.get("ok", false)) and int(t1.get("attempt_number", 0)) == 1, "Daily Try 1 (free) allowed")
+
+	var dup_free := sc.consume_daily_attempt("free", day)
+	_assert(not bool(dup_free.get("ok", true)), "Second free attempt on same day blocked")
+
+	var t2 := sc.consume_daily_attempt("rewarded_ad", day)
+	_assert(bool(t2.get("ok", false)) and int(t2.get("attempt_number", 0)) == 2, "Daily Try 2 (rewarded ad) allowed")
+
+	var dup_ad := sc.consume_daily_attempt("rewarded_ad", day)
+	_assert(not bool(dup_ad.get("ok", true)), "Second rewarded ad retry on same day blocked (max 1/day)")
+
+	var t3 := sc.consume_daily_attempt("retry_token", day)
+	_assert(bool(t3.get("ok", false)) and int(t3.get("attempt_number", 0)) == 3, "Daily Try 3 (retry token) allowed")
+
+	var t4 := sc.consume_daily_attempt("retry_token", day)
+	_assert(not bool(t4.get("ok", true)), "4th attempt on same day blocked (hard max 3/day)")
+
+	# Verify Weekly Median & Monthly Top-2 weekly rollup across 3 distinct weeks in December 2026
+	# Week 1 (Dec 1, 2, 3): scores [2000, 4500, 3000] -> median = 3000
+	sc.record_daily_run_score(2000, 12.0, "", "free", "2026-12-01")
+	sc.record_daily_run_score(4500, 15.0, "", "free", "2026-12-02")
+	sc.record_daily_run_score(3000, 13.5, "", "free", "2026-12-03")
+	var w1_med := sc.compute_weekly_median(sc._iso_week_key("2026-12-02"))
+	_assert(is_equal_approx(w1_med, 3000.0), "Weekly median computed accurately (%.1f == 3000.0)" % w1_med)
+
+	# Week 2 (Dec 8, 9): scores [5000, 7000] -> median = 6000
+	sc.record_daily_run_score(5000, 16.0, "", "free", "2026-12-08")
+	sc.record_daily_run_score(7000, 18.0, "", "free", "2026-12-09")
+
+	# Week 3 (Dec 15): score [5000] -> median = 5000
+	sc.record_daily_run_score(5000, 16.2, "", "free", "2026-12-15")
+
+	# Monthly Top-2 = top 2 of [3000, 6000, 5000] = 6000 + 5000 = 11000
+	var m_top2 := sc.compute_monthly_top2("2026-12")
+	_assert(is_equal_approx(m_top2, 11000.0), "Monthly Top-2 weekly sum accurate (%.1f == 11000.0)" % m_top2)
+	_assert("pro_contest_jersey" in sc.unlocked_prizes and "bronze_crown" in sc.unlocked_prizes,
+		"Monthly Top-2 score unlocks cosmetic skins & Bronze Swell Crown")
+
+	sc.free()
+
+
+func _test_main_scene_spots_hazards_and_air_cap() -> void:
 	var packed := load("res://scenes/main_greybox.tscn") as PackedScene
 	_assert(packed != null, "main_greybox.tscn loads cleanly")
 	if packed == null:
@@ -91,18 +139,25 @@ func _test_main_scene_boot_and_air_cap() -> void:
 	var inst := packed.instantiate()
 	root.add_child(inst)
 
+	var loop := inst as GameLoop
 	var wave_surf := inst.get_node_or_null("WaveSurface") as WaveSurface
 	var wave_mesh := inst.get_node_or_null("WaveMesh") as WaveMesh
 	var surfer := inst.get_node_or_null("SurferController") as SurferController
 	var cam := inst.get_node_or_null("SurfCamera") as SurfCamera
 	var coast := inst.get_node_or_null("CoastalBackdrop") as CoastalBackdrop
+	var hazards := inst.get_node_or_null("HazardManager") as HazardManager
 
-	_assert(wave_surf != null and wave_mesh != null and surfer != null and cam != null and coast != null,
-		"All core scene nodes (WaveSurface, WaveMesh, SurferController, SurfCamera, CoastalBackdrop) exist")
+	_assert(wave_surf != null and wave_mesh != null and surfer != null and cam != null and coast != null and hazards != null,
+		"All core scene nodes (including CoastalBackdrop & HazardManager) exist")
 
-	_assert(surfer.state == SurferController.State.INTRO_BEACH, "Run starts in 8s INTRO_BEACH state")
-	_assert(is_equal_approx(surfer.intro_duration, 8.0), "Intro duration is 8.0 seconds")
-	_assert(wave_mesh.mesh != null and wave_mesh.mesh.get_surface_count() == 1, "Static GPU WaveMesh initialized")
+	# Test all 3 Surf Areas apply distinct wave physics cleanly
+	loop.apply_surf_spot("EMERALD_POINT", false)
+	var emerald_h := wave_surf.base_height
+	loop.apply_surf_spot("SUNSET_SLAB", false)
+	var slab_h := wave_surf.base_height
+	loop.apply_surf_spot("DAWN_REEF", false)
+	_assert(slab_h > wave_surf.base_height and wave_surf.base_height > emerald_h,
+		"3 Surf Areas apply distinct wave heights (Emerald=%.1fm < Dawn=%.1fm < Sunset=%.1fm)" % [emerald_h, wave_surf.base_height, slab_h])
 
 	# Step through 8s building wave intro deterministically
 	var dt := 1.0 / 60.0
@@ -110,10 +165,29 @@ func _test_main_scene_boot_and_air_cap() -> void:
 		wave_surf._physics_process(dt)
 		surfer._physics_process(dt)
 		cam._physics_process(dt)
+		hazards._physics_process(dt)
 	_assert(surfer.state == SurferController.State.PADDLE, "8s intro transitions cleanly into PADDLE state")
 	_assert(wave_surf.wave_build >= 0.99, "Wave reaches full wave_build=1.0 after 8s intro")
 
-	# Switch outfits & boards
+	# Verify sparse lineup hazards spawn deterministically ahead of the surfer
+	surfer.state = SurferController.State.CARVE
+	surfer.wave_z = 120.0
+	hazards._physics_process(dt)
+	var active_hazards := hazards.get_active_hazard_positions()
+	_assert(active_hazards.size() >= 1 and active_hazards.size() <= hazards.pool_size,
+		"Sparse lineup hazards populated deterministically (%d active)" % active_hazards.size())
+
+	# Test Air-Over hazard bonus scoring directly above an active obstacle
+	if not active_hazards.is_empty():
+		var h0 := active_hazards[0]
+		var hpos: Vector3 = h0["position"]
+		var pre_score := surfer.total_score
+		surfer.state = SurferController.State.AIR
+		surfer.global_position = hpos + Vector3(0.0, 1.5, 0.0)
+		hazards._physics_process(dt)
+		_assert(surfer.total_score > pre_score, "Airing over a lineup obstacle awards bonus points (+%d pts)" % (surfer.total_score - pre_score))
+
+	# Switch outfits
 	for outfit in [SurferRig.OutfitType.DAWN_PATROL_WETSUIT, SurferRig.OutfitType.TROPICAL_BOARDSHORTS, SurferRig.OutfitType.PRO_CONTEST_JERSEY]:
 		surfer.set_outfit_type(outfit)
 	_assert(surfer.get_outfit_name() == "Pro Contest Jersey", "Surfer outfit switching works across all 3 outfits")

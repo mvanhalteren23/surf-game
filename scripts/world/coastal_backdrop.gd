@@ -10,12 +10,26 @@ extends Node3D
 @export var parallax_factor: float = 0.85
 
 var _anchor_z: float = 0.0
+var _beach_mat: StandardMaterial3D
+var _headland_mat: StandardMaterial3D
+var _palm_crown_mat: StandardMaterial3D
 
 
 func _ready() -> void:
 	_build_golden_beach()
 	_build_coastal_headlands()
 	_build_instanced_palms()
+
+
+func apply_spot_theme(spot: SurfSpotConfig) -> void:
+	if spot == null:
+		return
+	if _beach_mat != null:
+		_beach_mat.albedo_color = spot.beach_color
+	if _headland_mat != null:
+		_headland_mat.albedo_color = spot.headland_color
+	if _palm_crown_mat != null:
+		_palm_crown_mat.albedo_color = spot.palm_crown_color
 
 
 func _process(_delta: float) -> void:
@@ -66,10 +80,10 @@ func _build_golden_beach() -> void:
 	var beach := MeshInstance3D.new()
 	beach.name = "GoldenBeach"
 	beach.mesh = st.commit()
-	var mat := StandardMaterial3D.new()
-	mat.albedo_color = Color(0.84, 0.72, 0.52)
-	mat.roughness = 0.88
-	beach.material_override = mat
+	_beach_mat = StandardMaterial3D.new()
+	_beach_mat.albedo_color = Color(0.84, 0.72, 0.52)
+	_beach_mat.roughness = 0.88
+	beach.material_override = _beach_mat
 	add_child(beach)
 
 
@@ -118,10 +132,10 @@ func _build_coastal_headlands() -> void:
 	var ridge := MeshInstance3D.new()
 	ridge.name = "CoastalHeadlands"
 	ridge.mesh = st.commit()
-	var mat := StandardMaterial3D.new()
-	mat.albedo_color = Color(0.18, 0.32, 0.20)
-	mat.roughness = 0.94
-	ridge.material_override = mat
+	_headland_mat = StandardMaterial3D.new()
+	_headland_mat.albedo_color = Color(0.18, 0.32, 0.20)
+	_headland_mat.roughness = 0.94
+	ridge.material_override = _headland_mat
 	add_child(ridge)
 
 
@@ -144,10 +158,10 @@ func _build_instanced_palms() -> void:
 	crown_mesh.height = 2.6
 	crown_mesh.radial_segments = 8
 	crown_mesh.rings = 4
-	var crown_mat := StandardMaterial3D.new()
-	crown_mat.albedo_color = Color(0.16, 0.38, 0.16)
-	crown_mat.roughness = 0.85
-	crown_mesh.material = crown_mat
+	_palm_crown_mat = StandardMaterial3D.new()
+	_palm_crown_mat.albedo_color = Color(0.16, 0.38, 0.16)
+	_palm_crown_mat.roughness = 0.85
+	crown_mesh.material = _palm_crown_mat
 
 	var trunk_mm := MultiMesh.new()
 	trunk_mm.transform_format = MultiMesh.TRANSFORM_3D
