@@ -42,15 +42,19 @@ jobs:
           fi
 
           SDK_PATH="${ANDROID_SDK_ROOT:-${ANDROID_HOME:-/usr/lib/android-sdk}}"
-          cat > ~/.config/godot/editor_settings-4.tres <<EOF
+          JAVA_PATH="${JAVA_HOME:-$(dirname "$(dirname "$(readlink -f "$(which keytool)")")")}"
+          for CFG_NAME in editor_settings-4.7.tres editor_settings-4.tres; do
+            cat > "$HOME/.config/godot/${CFG_NAME}" <<EOF
           [gd_resource type="EditorSettings" format=3]
 
           [resource]
+          export/android/java_sdk_path = "${JAVA_PATH}"
           export/android/android_sdk_path = "${SDK_PATH}"
           export/android/debug_keystore = "${KEYSTORE_PATH}"
           export/android/debug_keystore_user = "androiddebugkey"
           export/android/debug_keystore_pass = "android"
           EOF
+          done
 
       - name: Import assets headlessly
         run: |
