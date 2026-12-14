@@ -21,6 +21,9 @@ var _gauge_bar: ProgressBar
 var _stand_up_btn: Button
 var _special_btn: Button
 var _guides_btn: Button
+var _combo_pill: PanelContainer
+var _combo_label: Label
+var _mist_edges: Array[ColorRect] = []
 var _banner_timer: float = 0.0
 
 var _tuner_panel: PanelContainer
@@ -76,6 +79,28 @@ func _process(delta: float) -> void:
 		_update_special_ui()
 		_update_phase_gauge()
 		_update_action_buttons()
+		_update_combo_and_mist_fx()
+
+
+func _update_combo_and_mist_fx() -> void:
+	if surfer == null:
+		return
+	if _combo_pill != null and _combo_label != null:
+		var chain := surfer.trick_system.combo_chain
+		var cscore := surfer.trick_system.combo_score
+		var show_combo := chain > 0 and cscore > 0 and surfer.state != SurferController.State.INTRO_BEACH
+		_combo_pill.visible = show_combo
+		if show_combo:
+			_combo_label.text = "%dx COMBO  •  %d PTS" % [chain, cscore]
+			_combo_pill.modulate = Color(1.0, 0.88, 0.30) if surfer.special_active else Color(0.55, 0.96, 0.94)
+
+	var b_depth := clampf(surfer.barrel_depth, 0.0, 1.0)
+	var spit_t := clampf(surfer.tube_spit_boost_timer / 1.4, 0.0, 1.0)
+	var mist_alpha := clampf(b_depth * (0.16 + surfer.tube_spit_charge * 0.16) + spit_t * 0.28, 0.0, 0.42)
+	var mist_col := Color(0.86, 0.98, 1.0, mist_alpha) if spit_t > 0.05 else Color(0.52, 0.90, 0.94, mist_alpha)
+	for rect in _mist_edges:
+		rect.visible = mist_alpha > 0.01
+		rect.color = mist_col
 
 
 func _update_special_ui() -> void:
@@ -216,14 +241,52 @@ func _apply_break_preset(preset: String) -> void:
 	show_banner("%s — %s" % [spot.display_name.to_upper(), spot.subtitle.to_upper()], Color(0.70, 0.96, 1.0), 2.2)
 
 
+func _get_safe_insets() -> Vector4:
+	# Returns Vector4(left, top, right, bottom) safe-area padding for punch-hole / rounded phone displays
+	var win_sz := DisplayServer.window_get_size()
+	var safe := DisplayServer.get_display_safe_area()
+	if win_sz.x <= 0 or win_sz.y <= 0 or safe.size.x <= 0 or safe.size.y <= 0:
+		return Vector4(24.0, 16.0, 24.0, 20.0)
+	var vp := get_viewport().get_visible_rect().size
+	var sx := vp.x / float(win_sz.x)
+	var sy := vp.y / float(win_sz.y)
+	var l := maxf(24.0, float(safe.position.x) * sx + 12.0)
+	var t := maxf(16.0, float(safe.position.y) * sy + 8.0)
+	var r := maxf(24.0, float(win_sz.x - (safe.position.x + safe.size.x)) * sx + 12.0)
+	var b := maxf(20.0, float(win_sz.y - (safe.position.y + safe.size.y)) * sy + 10.0)
+	return Vector4(l, t, r, b)
+
+
 func _build_ui() -> void:
 	var root := Control.new()
 	root.set_anchors_preset(Control.PRESET_FULL_RECT)
 	root.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	add_child(root)
 
+	# Lightweight 4-edge barrel mist & Tube Spit Boost vignette
+	_mist_edges.clear()
+	for spec in [
+		[Control.PRESET_TOP_WIDE, 0.0, 0.0, 0.0, 38.0],
+		[Control.PRESET_BOTTOM_WIDE, 0.0, -38.0, 0.0, 0.0],
+		[Control.PRESET_LEFT_WIDE, 0.0, 0.0, 44.0, 0.0],
+		[Control.PRESET_RIGHT_WIDE, -44.0, 0.0, 0.0, 0.0],
+	]:
+		var edge := ColorRect.new()
+		edge.set_anchors_preset(spec[0])
+		edge.offset_left = spec[1]
+		edge.offset_top = spec[2]
+		edge.offset_right = spec[3]
+		edge.offset_bottom = spec[4]
+		edge.color = Color(0.55, 0.92, 0.96, 0.0)
+		edge.visible = false
+		edge.mouse_filter = Control.MOUSE_FILTER_IGNORE
+		root.add_child(edge)
+		_mist_edges.append(edge)
+
+	var ins := _get_safe_insets()
+
 	var left_box := VBoxContainer.new()
-	left_box.position = Vector2(24, 16)
+	left_box.position = Vector2(ins.x, ins.y)
 	left_box.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	root.add_child(left_box)
 
@@ -257,16 +320,39 @@ func _build_ui() -> void:
 	_banner_label = _make_label("", 24, Color.WHITE)
 	_banner_label.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 	_banner_label.set_anchors_preset(Control.PRESET_TOP_WIDE)
-	_banner_label.offset_top = 24
+	_banner_label.offset_top = ins.y + 8.0
 	_banner_label.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	root.add_child(_banner_label)
+
+	# Expressive Combo Chain Pill (THPS/KSPS style live combo readout)
+	_combo_pill = PanelContainer.new()
+	_combo_pill.visible = false
+	_combo_pill.set_anchors_preset(Control.PRESET_CENTER_TOP)
+	_combo_pill.offset_left = -145
+	_combo_pill.offset_right = 145
+	_combo_pill.offset_top = ins.y + 44.0
+	_combo_pill.offset_bottom = ins.y + 78.0
+	_combo_pill.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	var cp_bg := StyleBoxFlat.new()
+	cp_bg.bg_color = Color(0.06, 0.10, 0.16, 0.82)
+	cp_bg.corner_radius_top_left = 14
+	cp_bg.corner_radius_top_right = 14
+	cp_bg.corner_radius_bottom_left = 14
+	cp_bg.corner_radius_bottom_right = 14
+	cp_bg.content_margin_left = 14
+	cp_bg.content_margin_right = 14
+	_combo_pill.add_theme_stylebox_override("panel", cp_bg)
+	_combo_label = _make_label("1x COMBO • 0 PTS", 15, Color.WHITE)
+	_combo_label.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	_combo_pill.add_child(_combo_label)
+	root.add_child(_combo_pill)
 
 	_stand_up_btn = Button.new()
 	_stand_up_btn.text = "STAND UP"
 	_stand_up_btn.visible = false
 	_stand_up_btn.set_anchors_preset(Control.PRESET_CENTER_RIGHT)
-	_stand_up_btn.offset_left = -240
-	_stand_up_btn.offset_right = -36
+	_stand_up_btn.offset_left = -(ins.z + 216.0)
+	_stand_up_btn.offset_right = -(ins.z + 12.0)
 	_stand_up_btn.offset_top = 20
 	_stand_up_btn.offset_bottom = 110
 	_stand_up_btn.add_theme_font_size_override("font_size", 24)
@@ -281,8 +367,8 @@ func _build_ui() -> void:
 	_special_btn.visible = false
 	_special_btn.modulate = Color(1.0, 0.86, 0.28)
 	_special_btn.set_anchors_preset(Control.PRESET_CENTER_RIGHT)
-	_special_btn.offset_left = -230
-	_special_btn.offset_right = -36
+	_special_btn.offset_left = -(ins.z + 206.0)
+	_special_btn.offset_right = -(ins.z + 12.0)
 	_special_btn.offset_top = -90
 	_special_btn.offset_bottom = -10
 	_special_btn.add_theme_font_size_override("font_size", 22)
@@ -294,8 +380,8 @@ func _build_ui() -> void:
 
 	var bottom_box := VBoxContainer.new()
 	bottom_box.set_anchors_preset(Control.PRESET_BOTTOM_WIDE)
-	bottom_box.offset_top = -100
-	bottom_box.offset_bottom = -22
+	bottom_box.offset_top = -(ins.w + 80.0)
+	bottom_box.offset_bottom = -ins.w
 	bottom_box.offset_left = 320
 	bottom_box.offset_right = -380
 	bottom_box.alignment = BoxContainer.ALIGNMENT_CENTER
@@ -321,10 +407,10 @@ func _build_ui() -> void:
 
 	var btn_row := HBoxContainer.new()
 	btn_row.set_anchors_preset(Control.PRESET_TOP_RIGHT)
-	btn_row.offset_left = -250
-	btn_row.offset_right = -24
-	btn_row.offset_top = 20
-	btn_row.offset_bottom = 68
+	btn_row.offset_left = -(ins.z + 226.0)
+	btn_row.offset_right = -ins.z
+	btn_row.offset_top = ins.y + 4.0
+	btn_row.offset_bottom = ins.y + 52.0
 	btn_row.add_theme_constant_override("separation", 10)
 	root.add_child(btn_row)
 

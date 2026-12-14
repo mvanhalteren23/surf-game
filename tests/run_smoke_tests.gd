@@ -213,4 +213,44 @@ func _test_main_scene_spots_hazards_and_air_cap() -> void:
 	_assert(peak_above_lip > 0.5 and peak_above_lip <= surfer.max_air_height_above_lip_m + 0.05,
 		"Air apex grounded within 8 ft cap (peak=%.2fm / %.1fft)" % [peak_above_lip, peak_above_lip * 3.28084])
 
+	# Regression: Verify barrel entry + Tube Spit Boost works cleanly on Dawn Reef
+	loop.apply_surf_spot("DAWN_REEF", false)
+	wave_surf.set_wave_build(1.0)
+	wave_surf.reset_time()
+	hazards.enabled = false
+	surfer.state = SurferController.State.CARVE
+	surfer.trick_system.reset_wave()
+	surfer.trick_system.w_stood_up = true
+	surfer.wave_z = wave_surf.get_break_z() + 9.0
+	surfer.wave_s = 0.44
+	surfer.speed_z = wave_surf.peel_speed * 0.90
+	surfer.s_vel = 0.0
+	var touch := inst.get_node("TouchLayer/TouchControls") as TouchControls
+	var entered_tube := false
+	var max_spit := 0.0
+	for _i in range(240):
+		if surfer.state == SurferController.State.CARVE and not entered_tube:
+			touch.is_stalling = true
+			touch.steer_input = Vector2(-0.2, 0.0)
+		elif surfer.state == SurferController.State.BARREL:
+			entered_tube = true
+			max_spit = maxf(max_spit, surfer.tube_spit_charge)
+			touch.is_stalling = surfer.speed_z > wave_surf.peel_speed * 0.85
+			touch.steer_input = Vector2(0.4, clampf((0.40 - surfer.wave_s) * 4.0, -1.0, 1.0))
+		wave_surf._physics_process(dt)
+		surfer._physics_process(dt)
+	_assert(entered_tube and max_spit >= 0.70, "Barrel stall enters tube cleanly & charges Tube Spit Boost (%.0f%%)" % (max_spit * 100.0))
+
+	# Regression: Swipe-up lip launch must NOT auto-fire TAIL_GRAB on frame 0
+	surfer.state = SurferController.State.CARVE
+	surfer.wave_z = wave_surf.get_break_z() + 10.0
+	surfer.wave_s = 0.76
+	surfer.speed_z = 16.0
+	surfer.s_vel = 0.45
+	surfer.lip_launch_ready = true
+	touch.is_stalling = false
+	touch._emit_swipe(Vector2.UP)
+	_assert(surfer.state == SurferController.State.AIR and surfer._pending_tricks.is_empty(),
+		"Swipe-up lip launch enters AIR without double-firing TAIL_GRAB")
+
 	inst.free()

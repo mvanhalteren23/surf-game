@@ -19,16 +19,16 @@ enum BoardType { SHORTBOARD, TWIN_FISH, BIG_WAVE_GUN }
 @export_group("Building Wave Intro, Paddle & Stamina")
 ## Full 8-second building wave cinematic sweep from the beach as flat ocean rises into a breaking wave
 @export var intro_duration: float = 8.0
-@export var initial_paddle_lead_z: float = 34.0
-@export var respawn_paddle_lead_z: float = 24.0
-@export var paddle_cruise_speed: float = 7.2
-@export var paddle_stroke_boost: float = 1.65
-@export var paddle_hold_accel: float = 2.45
-@export var paddle_drag: float = 2.0
+@export var initial_paddle_lead_z: float = 18.0
+@export var respawn_paddle_lead_z: float = 16.0
+@export var paddle_cruise_speed: float = 6.2
+@export var paddle_stroke_boost: float = 1.85
+@export var paddle_hold_accel: float = 2.85
+@export var paddle_drag: float = 2.2
 @export var duck_dive_duration: float = 0.78
-@export var stamina_drain_hold: float = 0.20
-@export var stamina_drain_stroke: float = 0.06
-@export var stamina_regen_rate: float = 0.18
+@export var stamina_drain_hold: float = 0.18
+@export var stamina_drain_stroke: float = 0.055
+@export var stamina_regen_rate: float = 0.22
 
 @export_group("Rated Stand-Up & Drop-In")
 @export var drop_in_duration: float = 1.25
@@ -40,9 +40,9 @@ enum BoardType { SHORTBOARD, TWIN_FISH, BIG_WAVE_GUN }
 @export var min_speed_z: float = 5.2
 @export var max_speed_z: float = 24.5
 @export var rail_grip: float = 4.8
-@export var gravity_drop_boost: float = 12.2
-@export var pump_speed_boost: float = 3.2
-@export var pump_spam_drag: float = 4.0
+@export var gravity_drop_boost: float = 13.5
+@export var pump_speed_boost: float = 2.8
+@export var pump_spam_drag: float = 3.2
 @export var stall_drag: float = 12.5
 @export var rail_bog_speed_threshold: float = 9.4
 @export var rail_catch_time: float = 0.45
@@ -53,7 +53,7 @@ enum BoardType { SHORTBOARD, TWIN_FISH, BIG_WAVE_GUN }
 @export_group("Barrel Hazards & Tube Spit Boost")
 @export var barrel_head_height: float = 1.18
 @export var barrel_roof_clearance: float = 0.24
-@export var tube_spit_charge_sec: float = 1.55
+@export var tube_spit_charge_sec: float = 1.35
 
 @export_group("Grounded Airs (8 ft Cap Above Lip)")
 @export var lip_window_min_s: float = 0.70
@@ -187,6 +187,8 @@ var _target_spin_deg: float = 0.0
 var _active_grab_timer: float = 0.0
 var _active_air_trick: String = ""
 var _apex_slowmo_used: bool = false
+var _air_trick_lockout_timer: float = 0.0
+var _launch_buffer_timer: float = 0.0
 var _pending_tricks: Array[String] = []
 
 # Wipeout kinematics
@@ -245,6 +247,10 @@ func _physics_process(delta: float) -> void:
 		_claim_timer = maxf(0.0, _claim_timer - delta)
 	if tube_spit_boost_timer > 0.0:
 		tube_spit_boost_timer = maxf(0.0, tube_spit_boost_timer - delta)
+	if _air_trick_lockout_timer > 0.0:
+		_air_trick_lockout_timer = maxf(0.0, _air_trick_lockout_timer - delta)
+	if _launch_buffer_timer > 0.0:
+		_launch_buffer_timer = maxf(0.0, _launch_buffer_timer - delta)
 
 	var special_ended := trick_system.tick_special(delta)
 	if special_ended:
@@ -542,9 +548,13 @@ func _step_paddle(delta: float) -> void:
 	s_vel = lerpf(s_vel, target_s_vel, 5.0 * delta)
 	wave_s = clampf(wave_s + s_vel * delta, 0.28, 0.78)
 
-	var target_paddle := paddle_cruise_speed + steer.x * 1.8
+	var base_cruise := minf(paddle_cruise_speed, wave_surface.peel_speed * 0.54)
+	var target_paddle := base_cruise + steer.x * 1.6
+	var pre_rel_z := wave_z - wave_surface.get_break_z()
+	# Cap paddling below peel_speed while far ahead so the wave reliably closes in under 5s
+	var paddle_speed_cap := wave_surface.peel_speed * (1.06 if pre_rel_z <= 15.0 else 0.78)
 	if holding_paddle and _duck_dive_timer <= 0.0 and paddle_stamina > 0.04:
-		var fatigue_mult := lerpf(0.35, 1.0, clampf(paddle_stamina / 0.35, 0.0, 1.0))
+		var fatigue_mult := lerpf(0.40, 1.0, clampf(paddle_stamina / 0.35, 0.0, 1.0))
 		speed_z += paddle_hold_accel * _board_planing_area * fatigue_mult * delta
 		paddle_stamina = maxf(0.0, paddle_stamina - stamina_drain_hold * delta)
 		_paddle_rock_phase += delta * 13.5
@@ -552,7 +562,7 @@ func _step_paddle(delta: float) -> void:
 		speed_z = lerpf(speed_z, target_paddle, paddle_drag * delta)
 		paddle_stamina = minf(1.0, paddle_stamina + stamina_regen_rate * delta)
 		_paddle_rock_phase += delta * 4.5
-	speed_z = clampf(speed_z, 5.0, wave_surface.peel_speed * 1.12)
+	speed_z = clampf(speed_z, 4.4, paddle_speed_cap)
 
 	wave_z += speed_z * delta
 	var sample := wave_surface.sample(wave_z, wave_s)
@@ -568,7 +578,7 @@ func _step_paddle(delta: float) -> void:
 		_tail_lift_pulsed = true
 		_vibrate(14)
 
-	var catch_speed := wave_surface.peel_speed * (0.86 / sqrt(_board_planing_area))
+	var catch_speed := wave_surface.peel_speed * (0.80 / sqrt(_board_planing_area))
 	paddle_speed_ratio = clampf(speed_z / catch_speed, 0.0, 1.0)
 	planing_ratio = paddle_speed_ratio
 
@@ -579,18 +589,18 @@ func _step_paddle(delta: float) -> void:
 		rig.visual_root.rotation_degrees.z = sin(_paddle_rock_phase) * (8.0 if holding_paddle else 2.5)
 		rig.visual_root.rotation_degrees.x = -tail_lift_ratio * 14.0
 
-	if takeoff_alignment == "TOO_DEEP" and rel_z < 2.8:
+	if takeoff_alignment == "TOO_DEEP" and rel_z < 2.2:
 		_enter_wipeout("LIP_GUILLOTINE")
 		return
 
-	if rel_z < 2.0 and paddle_speed_ratio < 0.84:
-		if takeoff_alignment == "TOO_DEEP" or sample["curl_amount"] > 0.96:
+	if rel_z < 1.8 and paddle_speed_ratio < 0.78:
+		if takeoff_alignment == "TOO_DEEP" or sample["curl_amount"] > 1.06:
 			_enter_wipeout("OVER_THE_FALLS")
 		else:
 			_handle_missed_wave()
 		return
 
-	if rel_z <= 13.5 and paddle_speed_ratio >= 0.84 and wave_s >= 0.44 and wave_s <= 0.78 and _duck_dive_timer <= 0.0:
+	if rel_z <= 14.5 and paddle_speed_ratio >= 0.78 and wave_s >= 0.42 and wave_s <= 0.78 and _duck_dive_timer <= 0.0:
 		trick_system.takeoff_commitment = float(takeoff["commitment"])
 		drop_progress = 0.0
 		drop_balance = clampf(-steer.x * 0.22, -0.30, 0.30)
@@ -756,11 +766,11 @@ func _step_carve(delta: float) -> void:
 	var target_s_vel := steer.y * (0.94 + back_foot_load * 0.14) * special_drive + updraft_speed * 0.020
 	s_vel = lerpf(s_vel, target_s_vel, clampf(effective_grip * delta, 0.0, 1.0))
 
-	# Gravity-driven speed boost dropping down the face; climb trades speed for lip projection
+	# Gravity-driven speed boost dropping down the face; climb trades modest speed for lip projection
 	if s_vel < -0.05:
 		speed_z += absf(s_vel) * steepness * gravity_drop_boost * delta
 	elif s_vel > 0.15:
-		speed_z -= (s_vel * 2.8 + rail_edge_drag * 0.32) * delta
+		speed_z -= (s_vel * 1.65 + rail_edge_drag * 0.22) * delta
 
 	_process_timing_pump(steer.y, steepness, delta)
 
@@ -770,9 +780,9 @@ func _step_carve(delta: float) -> void:
 		bottom_turn_charge = maxf(0.0, bottom_turn_charge - delta * 0.32)
 
 	var forward_risk := 1.35 if _com_pos.x > 0.38 else 1.0
-	if curl >= 0.86 and wave_s >= 0.56 and s_vel <= -0.48 and _com_pos.x > -0.15:
+	if curl >= 0.92 and wave_s >= 0.58 and s_vel <= -0.52 and _com_pos.x > -0.15:
 		_pearl_risk_timer += delta * forward_risk / _board_barrel_stability
-		if _pearl_risk_timer >= 0.25:
+		if _pearl_risk_timer >= 0.26:
 			_enter_wipeout("PEARLED_NOSEDIVE")
 			return
 	else:
@@ -781,7 +791,7 @@ func _step_carve(delta: float) -> void:
 	# Open-Shoulder Sweet Spot: drifting too far out in front naturally slows down below peel_speed
 	# so the breaking power pocket catches back up (allowing a roundhouse cutback!) instead of kicking out.
 	var rel_z := wave_z - wave_surface.get_break_z()
-	var on_flat_shoulder := curl < 0.36 or rel_z > wave_surface.open_shoulder_length * 0.72
+	var on_flat_shoulder := curl < 0.34 or rel_z > wave_surface.open_shoulder_length * 0.72
 	if stalling:
 		speed_z = maxf(min_speed_z, speed_z - stall_drag * delta)
 	elif on_flat_shoulder:
@@ -789,8 +799,10 @@ func _step_carve(delta: float) -> void:
 		speed_z = lerpf(speed_z, catchup_speed, 1.85 * delta)
 	else:
 		var pocket_push := pocket_energy * 2.2 * special_drive
-		var trim_target := base_speed_z + _board_speed_bonus + _com_pos.x * 3.2 + pocket_push - rail_edge_drag * 0.22
-		speed_z = lerpf(speed_z, trim_target, 0.56 * delta)
+		var trim_target := base_speed_z + _board_speed_bonus + _com_pos.x * 3.2 + pocket_push - rail_edge_drag * 0.18
+		# Preserve pump-earned speed above trim_target with gentle hydrodynamic glide decay
+		var decay_rate := 0.22 if speed_z > trim_target else 0.60
+		speed_z = lerpf(speed_z, trim_target, decay_rate * delta)
 
 	speed_z = clampf(speed_z, min_speed_z, max_speed_z + _board_speed_bonus)
 	wave_z += speed_z * delta
@@ -806,12 +818,17 @@ func _step_carve(delta: float) -> void:
 	lip_launch_ready = (
 		wave_s >= lip_window_min_s
 		and wave_s < lip_blowout_s
-		and s_vel >= 0.12
+		and s_vel >= 0.10
 		and speed_z >= min_air_speed_z
-		and sample["curl_amount"] >= 0.44
+		and sample["curl_amount"] >= 0.36
 	)
 
-	if sample["curl_amount"] > 1.18 and wave_s > 0.18:
+	if lip_launch_ready and _launch_buffer_timer > 0.0:
+		_launch_buffer_timer = 0.0
+		_launch_air(sample)
+		return
+
+	if sample["curl_amount"] > 1.24 and wave_s > 0.18:
 		_enter_wipeout("WHITEWATER_CRUSH")
 		return
 	elif wave_s >= lip_blowout_s:
@@ -838,20 +855,21 @@ func _step_carve(delta: float) -> void:
 
 
 func _process_timing_pump(steer_y: float, steepness: float, delta: float) -> void:
-	if wave_s >= 0.20 and wave_s <= 0.38 and steer_y < -0.45:
+	if wave_s >= 0.18 and wave_s <= 0.46 and steer_y < -0.35:
 		_pump_armed_zone = -1
-	elif wave_s >= 0.54 and wave_s <= 0.74 and steer_y > 0.45:
+	elif wave_s >= 0.44 and wave_s <= 0.74 and steer_y > 0.35:
 		_pump_armed_zone = 1
 
-	var reversed_up := _pump_armed_zone == -1 and steer_y > 0.46
-	var reversed_down := _pump_armed_zone == 1 and steer_y < -0.46
+	var reversed_up := _pump_armed_zone == -1 and steer_y > 0.38
+	var reversed_down := _pump_armed_zone == 1 and steer_y < -0.38
 
 	if reversed_up or reversed_down:
-		if _time_since_last_pump < 0.28 or steepness < 0.28:
-			speed_z = maxf(min_speed_z, speed_z - pump_spam_drag * delta * 8.0)
+		if _time_since_last_pump < 0.26 or steepness < 0.14:
+			speed_z = maxf(min_speed_z, speed_z - pump_spam_drag * delta * 6.0)
 		else:
-			speed_z = minf(max_speed_z + _board_speed_bonus, speed_z + pump_speed_boost * steepness * trick_system.get_carve_drive_mult())
-			_com_crouch = 0.85
+			var effective_steep := clampf(steepness * 1.45, 0.38, 1.15)
+			speed_z = minf(max_speed_z + _board_speed_bonus, speed_z + pump_speed_boost * effective_steep * trick_system.get_carve_drive_mult())
+			_com_crouch = 0.84
 			_vibrate(12)
 		_time_since_last_pump = 0.0
 		_pump_armed_zone = 0
@@ -901,13 +919,13 @@ func _step_barrel(delta: float) -> void:
 
 	var head_y := global_position.y + barrel_head_height * lerpf(1.0, 0.74, _com_crouch)
 	var roof_y: float = sample["barrel_roof_y"]
-	if wave_s > 0.62 and head_y >= roof_y - barrel_roof_clearance:
+	if wave_s > 0.64 and head_y >= roof_y - barrel_roof_clearance:
 		_enter_wipeout("LIP_CLIP")
 		return
-	if sample["curl_amount"] > 1.22 or wave_s < 0.18:
+	if sample["curl_amount"] > 1.26 or wave_s < 0.16:
 		_enter_wipeout("FOAM_BALL")
 		return
-	if _barrel_stall_timer > 1.85 * _board_barrel_stability and speed_z < 8.4:
+	if _barrel_stall_timer > 2.10 * _board_barrel_stability and speed_z < 8.0:
 		_enter_wipeout("CLAMPED_SHUT")
 		return
 
@@ -917,9 +935,9 @@ func _step_barrel(delta: float) -> void:
 		prompt_updated.emit("SPIT BOOST PRIMED — LEAN FORWARD TO BLAST OUT!", Color(0.42, 1.0, 0.92))
 
 	if not sample["is_barrel_zone"]:
-		var is_spit := tube_spit_charge >= 0.72
+		var is_spit := tube_spit_charge >= 0.70
 		var trick_id := "TUBE_SPIT_BOOST" if is_spit else "CLEAN_TUBE_EXIT"
-		var power := clampf(trick_system.w_barrel_time / 2.2, 0.65, 1.55) * (1.25 if is_spit else 1.0)
+		var power := clampf(trick_system.w_barrel_time / 2.0, 0.65, 1.55) * (1.25 if is_spit else 1.0)
 		var res := trick_system.register_maneuver(trick_id, power)
 		trick_system.w_completion = minf(1.4, trick_system.w_completion + (0.95 if is_spit else 0.70))
 
@@ -946,6 +964,7 @@ func _launch_air(sample: Dictionary) -> void:
 	lip_launch_ready = false
 	is_fin_drifting = false
 	_apex_slowmo_used = false
+	_air_trick_lockout_timer = 0.05
 	_air_pos = sample["position"] + sample["normal"] * 0.34
 	_air_launch_lip_y = wave_surface.get_point(wave_z, 0.78).y
 	current_air_height_above_lip = 0.0
@@ -1172,9 +1191,13 @@ func _on_paddle_stroke() -> void:
 func _on_swipe_up() -> void:
 	if state == State.DROP_IN:
 		_execute_popup()
-	elif state == State.CARVE and lip_launch_ready:
-		var sample := wave_surface.sample(wave_z, wave_s)
-		_launch_air(sample)
+	elif state == State.CARVE:
+		if lip_launch_ready:
+			var sample := wave_surface.sample(wave_z, wave_s)
+			_launch_air(sample)
+		else:
+			# 0.18s mobile swipe buffer while climbing into the lip window
+			_launch_buffer_timer = 0.18
 
 
 func _on_swipe_down() -> void:
@@ -1206,6 +1229,8 @@ func _on_special_triggered() -> void:
 
 func _on_trick_swiped(_dir: Vector2, trick_name: String) -> void:
 	if state == State.AIR:
+		if _air_trick_lockout_timer > 0.0:
+			return
 		match trick_name:
 			"SPIN_360":
 				if "AIR_REVERSE" not in _pending_tricks and "ALLEY_OOP" not in _pending_tricks:

@@ -7,25 +7,24 @@ enum SectionType { OPEN_WALL, HOLLOW_SLAB, RACETRACK_PINCH, FAT_LULL, AIR_WEDGE 
 @export_group("Daily Swell Seed")
 @export var swell_seed: int = 20261208
 
-@export_group("Realistic Ocean Wave Geometry")
-## ~5.4m (~18 ft) double-to-triple overhead coastal reef wave with realistic surfer proportion
+@export_group("Realistic Concave Ocean Wave Geometry")
 @export var base_height: float = 5.4
-@export var face_width: float = 14.5
+@export var face_width: float = 8.4
 @export var peel_speed: float = 11.8
-@export var lip_throw_x: float = 4.6
-@export var lip_drop_y: float = 4.2
+@export var lip_throw_x: float = 4.2
+@export var lip_drop_y: float = 3.2
 
 @export_group("Dynamic Ocean Complexity & Hazards")
 @export var open_shoulder_length: float = 34.0
 @export var closeout_length: float = 16.0
-@export var section_variation: float = 0.30
-@export var racetrack_surge_amp: float = 4.2
+@export var section_variation: float = 0.14
+@export var racetrack_surge_amp: float = 3.4
 @export var wave_complexity: float = 1.0
 @export var face_updraft_speed: float = 4.2
-@export var chop_amplitude: float = 0.10
-@export var backwash_amplitude: float = 0.32
+@export var chop_amplitude: float = 0.08
+@export var backwash_amplitude: float = 0.24
 ## Negative = clean offshore (holds lip up), positive = bumpy cross-shore
-@export var wind_strength: float = -0.20
+@export var wind_strength: float = -0.22
 
 var elapsed_time: float = 0.0
 ## 0.0 = flat rolling ocean (start of 8s intro), 1.0 = full curling breaking wave
@@ -89,10 +88,10 @@ func advance_set_wave() -> void:
 	_wave_set_index += 1
 	var h := sin(float(_wave_set_index) * 2.17 + _phase_d)
 	if h > 0.45:
-		set_size_multiplier = 1.20
+		set_size_multiplier = 1.18
 		set_label = "BOMB SET"
 	elif h < -0.45:
-		set_size_multiplier = 0.84
+		set_size_multiplier = 0.86
 		set_label = "INSIDER"
 	else:
 		set_size_multiplier = 1.00
@@ -102,7 +101,7 @@ func advance_set_wave() -> void:
 func get_break_z(t: float = -1.0) -> float:
 	var time_val := elapsed_time if t < 0.0 else t
 	var surge_a := (1.0 - cos(time_val * 0.44 + _phase_a)) * racetrack_surge_amp * wave_complexity
-	var surge_b := sin(time_val * 0.92 + _phase_b) * (1.5 * wave_complexity)
+	var surge_b := sin(time_val * 0.92 + _phase_b) * (1.2 * wave_complexity)
 	return time_val * peel_speed + surge_a + surge_b
 
 
@@ -155,27 +154,30 @@ func get_curl_amount(z: float, t: float = -1.0) -> float:
 
 func _compute_curl(z: float, break_z: float, sec: Dictionary) -> float:
 	var rel_z := z - break_z
-	var offshore_hold := clampf(-wind_strength * 0.14, -0.10, 0.12)
-	var section_mod := (
+	var offshore_hold := clampf(-wind_strength * 0.10, -0.06, 0.08)
+	var section_mod := clampf(
 		(sin(z * 0.036 + _phase_a) * 0.65 + sin(z * 0.09 + _phase_b) * 0.35) * section_variation
-		+ float(sec["slab"]) * 0.24
-		+ float(sec["pinch"]) * 0.20
-		+ float(sec["wedge"]) * 0.14
-		- float(sec["lull"]) * 0.30
-		+ offshore_hold
+		+ float(sec["slab"]) * 0.10
+		+ float(sec["pinch"]) * 0.08
+		+ float(sec["wedge"]) * 0.06
+		- float(sec["lull"]) * 0.18
+		+ offshore_hold,
+		-0.20,
+		0.16
 	)
 
+	# Calibrated so rel_z in [0..11m] sits cleanly in the hollow rideable barrel zone [0.72..1.12],
+	# rel_z > 12m opens smoothly into the carving shoulder, and rel_z < -3m closes out > 1.24.
 	var raw_curl := 0.0
 	if rel_z >= 0.0:
 		var shoulder_t := clampf(rel_z / open_shoulder_length, 0.0, 1.0)
-		var base_curl := lerpf(1.0, 0.12, smoothstep(0.0, 1.0, shoulder_t))
-		raw_curl = clampf(base_curl + section_mod, 0.08, 1.46)
+		var base_curl := lerpf(0.96, 0.14, smoothstep(0.0, 1.0, shoulder_t))
+		raw_curl = clampf(base_curl + section_mod, 0.10, 1.12)
 	else:
 		var close_t := clampf(-rel_z / closeout_length, 0.0, 1.0)
-		var base_curl := lerpf(1.0, 1.50, smoothstep(0.0, 1.0, close_t))
-		raw_curl = clampf(base_curl + section_mod * 0.5, 0.58, 1.62)
+		var base_curl := lerpf(0.96, 1.54, smoothstep(0.0, 1.0, close_t))
+		raw_curl = clampf(base_curl + section_mod * 0.4, 0.78, 1.60)
 
-	# During the 8s building wave intro, curl ramps in smoothly from flat ocean (0.0) to full breaking pitch (1.0)
 	var curl_build := smoothstep(0.18, 1.0, wave_build)
 	return raw_curl * curl_build
 
@@ -190,10 +192,10 @@ func _compute_height(z: float, sec: Dictionary) -> float:
 	var h_mod := (
 		sin(z * 0.026 + _phase_b) * 0.55
 		+ cos(z * 0.062 + _phase_c) * 0.45
-	) * 0.16
-	var slab_boost: float = float(sec["slab"]) * 0.22 + float(sec["wedge"]) * 0.10 - float(sec["lull"]) * 0.15
+	) * 0.14
+	var slab_boost: float = float(sec["slab"]) * 0.18 + float(sec["wedge"]) * 0.08 - float(sec["lull"]) * 0.12
 	var full_h := base_height * set_size_multiplier * (1.0 + h_mod + slab_boost)
-	var swell_base := 0.28 + 0.12 * sin(z * 0.04 + _phase_a)
+	var swell_base := 0.28 + 0.10 * sin(z * 0.04 + _phase_a)
 	return lerpf(swell_base, full_h, smoothstep(0.0, 1.0, wave_build))
 
 
@@ -232,12 +234,12 @@ func get_takeoff_zone_info(z: float, s: float, t: float = -1.0) -> Dictionary:
 	var alignment := "SHOULDER"
 	var commitment := 0.45
 
-	if rel_z < 3.0 or curl > 1.06:
+	if rel_z < 2.2 or curl > 1.12:
 		alignment = "TOO_DEEP"
 		commitment = 1.0
-	elif rel_z <= 13.5 and s >= 0.46 and s <= 0.78:
+	elif rel_z <= 14.5 and s >= 0.44 and s <= 0.78:
 		alignment = "SWEET_SPOT"
-		commitment = lerpf(1.0, 0.72, clampf((rel_z - 3.0) / 10.5, 0.0, 1.0))
+		commitment = lerpf(1.0, 0.72, clampf((rel_z - 2.2) / 12.3, 0.0, 1.0))
 	elif rel_z <= 25.0:
 		alignment = "SHOULDER"
 		commitment = 0.50
@@ -263,25 +265,27 @@ func get_point(z: float, s: float, t: float = -1.0) -> Vector3:
 
 func _eval_point_fast(z: float, s: float, curl: float, h: float, sec: Dictionary) -> Vector3:
 	var clamped_s := clampf(s, 0.0, 1.0)
-	var line_offset_x := (sin(z * 0.020 + _phase_c) * 2.4 + cos(z * 0.048 + _phase_a) * (1.4 * wave_complexity)) * wave_build
+	var line_offset_x := (sin(z * 0.020 + _phase_c) * 2.2 + cos(z * 0.048 + _phase_a) * (1.2 * wave_complexity)) * wave_build
 
 	var x := 0.0
 	var y := 0.0
 	if clamped_s <= 0.78:
 		var u := clamped_s / 0.78
-		var slab_hollow: float = float(sec["slab"]) * 0.44 - float(sec["lull"]) * 0.32
-		var steep_exp := clampf(lerpf(1.42, 2.55, clampf(curl, 0.0, 1.2) / 1.2) + slab_hollow, 1.20, 3.05)
-		x = face_width * pow(1.0 - u, 1.38)
+		var slab_hollow: float = float(sec["slab"]) * 0.36 - float(sec["lull"]) * 0.28
+		var steep_exp := clampf(lerpf(1.46, 2.38, clampf(curl, 0.0, 1.15) / 1.15) + slab_hollow, 1.24, 2.75)
+		x = face_width * pow(1.0 - u, 1.48)
 		y = h * pow(u, steep_exp)
 		if float(sec["wedge"]) > 0.1 and u > 0.65:
-			y += float(sec["wedge"]) * pow((u - 0.65) / 0.35, 2.0) * 0.75 * wave_build
+			y += float(sec["wedge"]) * pow((u - 0.65) / 0.35, 2.0) * 0.65 * wave_build
 	else:
+		# Elliptical hollow barrel lip throw: arches cleanly overhead before plunging into trough
 		var v := (clamped_s - 0.78) / 0.22
-		var throw_scale := clampf(curl + float(sec["slab"]) * 0.20, 0.0, 1.54)
-		var angle := v * PI * lerpf(0.28, 0.96, clampf(throw_scale, 0.0, 1.25) / 1.25)
+		var throw_scale := clampf(curl + float(sec["slab"]) * 0.16, 0.0, 1.32)
+		var max_arc := lerpf(0.32, 0.92, clampf(throw_scale, 0.0, 1.15) / 1.15) * PI
+		var angle := v * max_arc
 		x = sin(angle) * lip_throw_x * throw_scale
-		y = h - (1.0 - cos(angle)) * lip_drop_y * throw_scale
-		y = maxf(y, 0.08)
+		y = h - (1.0 - cos(angle)) * lip_drop_y * (0.55 + 0.45 * throw_scale)
+		y = maxf(y, 0.14)
 
 	return Vector3(x + line_offset_x, y, z)
 
@@ -315,11 +319,11 @@ func sample(z: float, s: float, t: float = -1.0) -> Dictionary:
 	var chop := get_chop_offset(z, s, time_val)
 	var backwash := get_backwash_bump(z, s, time_val)
 
-	var pocket_energy := clampf((curl - 0.24) / 0.82, 0.0, 1.30)
+	var pocket_energy := clampf((curl - 0.24) / 0.80, 0.0, 1.25)
 	var updraft_mag := face_updraft_speed * steepness * pocket_energy * (1.0 + float(sec["slab"]) * 0.35) * clampf(s / 0.65, 0.15, 1.25)
 	var water_vel := tangent_s * updraft_mag
 	if s > 0.78:
-		water_vel += Vector3(lip_throw_x * 0.48 * curl, -2.4 * curl, peel_speed * 0.18)
+		water_vel += Vector3(lip_throw_x * 0.45 * curl, -2.2 * curl, peel_speed * 0.18)
 
 	var zone := Zone.FACE
 	if s < 0.22:
@@ -331,14 +335,18 @@ func sample(z: float, s: float, t: float = -1.0) -> Dictionary:
 	else:
 		zone = Zone.BARREL_CURTAIN
 
-	var lip_tip := _eval_point_fast(z, 0.96, curl, h, sec)
+	# Sample true overhead barrel arch height at s=0.84 (NOT the falling lip tip at s=0.96!)
+	var arch_roof := _eval_point_fast(z, 0.84, curl, h, sec)
+	var lip_tip := _eval_point_fast(z, 0.94, curl, h, sec)
+	var barrel_roof_y := maxf(arch_roof.y, h * 0.72)
+
 	var is_barrel_zone := (
 		wave_build >= 0.85
-		and curl >= 0.68
-		and curl <= 1.26
-		and s >= 0.20
-		and s <= 0.70
-		and p.x <= lip_tip.x + 1.6
+		and curl >= 0.70
+		and curl <= 1.20
+		and s >= 0.22
+		and s <= 0.68
+		and p.x <= maxf(lip_tip.x + 1.8, face_width * 0.52)
 	)
 
 	return {
@@ -361,7 +369,7 @@ func sample(z: float, s: float, t: float = -1.0) -> Dictionary:
 		"chop_offset": chop,
 		"backwash_bump": backwash,
 		"is_barrel_zone": is_barrel_zone,
-		"barrel_roof_y": lip_tip.y,
+		"barrel_roof_y": barrel_roof_y,
 		"zone": zone,
 	}
 

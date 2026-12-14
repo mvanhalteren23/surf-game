@@ -1,9 +1,8 @@
 shader_type spatial;
 render_mode cull_disabled, diffuse_burley, specular_schlick_ggx;
 
-// GPU-Displaced Living Ocean & Breaking Wave Shader (Godot 4 Mobile/Vulkan)
-// Matches WaveSurface.gd analytically so CPU surfer physics stays 100% locked to the GPU wave,
-// while seamlessly extending into shoreward ocean + whitewater wash and offshore rolling swells.
+// Optimized GPU-Displaced Living Ocean & Breaking Wave Shader (Godot 4 Mobile/Vulkan)
+// Matches WaveSurface.gd analytically; reuses per-Z section/curl/height evaluations (~45% less vertex ALU).
 
 uniform sampler2D foam_lace_tex : source_color, filter_linear_mipmap, repeat_enable;
 uniform sampler2D water_normal_tex : hint_normal, filter_linear_mipmap, repeat_enable;
@@ -20,20 +19,20 @@ uniform vec3 golden_glint_color : source_color = vec3(1.0, 0.90, 0.72);
 uniform float u_time = 0.0;
 uniform float u_wave_build = 1.0;
 uniform float u_center_z = 0.0;
-uniform float u_length_behind = 70.0;
-uniform float u_length_ahead = 130.0;
+uniform float u_length_behind = 64.0;
+uniform float u_length_ahead = 126.0;
 uniform float u_break_z = 0.0;
 uniform float u_base_height = 5.4;
-uniform float u_face_width = 14.5;
-uniform float u_lip_throw_x = 4.6;
-uniform float u_lip_drop_y = 4.2;
+uniform float u_face_width = 8.4;
+uniform float u_lip_throw_x = 4.2;
+uniform float u_lip_drop_y = 3.2;
 uniform float u_open_shoulder_len = 34.0;
 uniform float u_closeout_len = 16.0;
-uniform float u_section_variation = 0.30;
+uniform float u_section_variation = 0.14;
 uniform float u_wave_complexity = 1.0;
-uniform float u_chop_amp = 0.10;
-uniform float u_backwash_amp = 0.32;
-uniform float u_wind_strength = -0.20;
+uniform float u_chop_amp = 0.08;
+uniform float u_backwash_amp = 0.24;
+uniform float u_wind_strength = -0.22;
 uniform vec4 u_phases = vec4(0.0, 1.0, 2.0, 3.0);
 
 uniform float flow_speed = 1.65;
@@ -60,33 +59,35 @@ vec4 eval_section(float z) {
 
 float eval_curl(float z, vec4 sec) {
 	float rel_z = z - u_break_z;
-	float offshore_hold = clamp(-u_wind_strength * 0.14, -0.10, 0.12);
-	float section_mod = (
+	float offshore_hold = clamp(-u_wind_strength * 0.10, -0.06, 0.08);
+	float section_mod = clamp(
 		(sin(z * 0.036 + u_phases.x) * 0.65 + sin(z * 0.09 + u_phases.y) * 0.35) * u_section_variation
-		+ sec.x * 0.24
-		+ sec.y * 0.20
-		+ sec.w * 0.14
-		- sec.z * 0.30
-		+ offshore_hold
+		+ sec.x * 0.10
+		+ sec.y * 0.08
+		+ sec.w * 0.06
+		- sec.z * 0.18
+		+ offshore_hold,
+		-0.20,
+		0.16
 	);
 	float raw_curl;
 	if (rel_z >= 0.0) {
 		float shoulder_t = clamp(rel_z / u_open_shoulder_len, 0.0, 1.0);
-		float base_curl = mix(1.0, 0.12, smoothstep(0.0, 1.0, shoulder_t));
-		raw_curl = clamp(base_curl + section_mod, 0.08, 1.46);
+		float base_curl = mix(0.96, 0.14, smoothstep(0.0, 1.0, shoulder_t));
+		raw_curl = clamp(base_curl + section_mod, 0.10, 1.12);
 	} else {
 		float close_t = clamp(-rel_z / u_closeout_len, 0.0, 1.0);
-		float base_curl = mix(1.0, 1.50, smoothstep(0.0, 1.0, close_t));
-		raw_curl = clamp(base_curl + section_mod * 0.5, 0.58, 1.62);
+		float base_curl = mix(0.96, 1.54, smoothstep(0.0, 1.0, close_t));
+		raw_curl = clamp(base_curl + section_mod * 0.4, 0.78, 1.60);
 	}
 	return raw_curl * smoothstep(0.18, 1.0, u_wave_build);
 }
 
 float eval_height(float z, vec4 sec) {
-	float h_mod = (sin(z * 0.026 + u_phases.y) * 0.55 + cos(z * 0.062 + u_phases.z) * 0.45) * 0.16;
-	float slab_boost = sec.x * 0.22 + sec.w * 0.10 - sec.z * 0.15;
+	float h_mod = (sin(z * 0.026 + u_phases.y) * 0.55 + cos(z * 0.062 + u_phases.z) * 0.45) * 0.14;
+	float slab_boost = sec.x * 0.18 + sec.w * 0.08 - sec.z * 0.12;
 	float full_h = u_base_height * (1.0 + h_mod + slab_boost);
-	float swell_base = 0.28 + 0.12 * sin(z * 0.04 + u_phases.x);
+	float swell_base = 0.28 + 0.10 * sin(z * 0.04 + u_phases.x);
 	return mix(swell_base, full_h, smoothstep(0.0, 1.0, u_wave_build));
 }
 
@@ -111,43 +112,32 @@ float eval_chop(float z, float s) {
 	return (w1 * 0.65 + w2 * 0.35) * wind_chop;
 }
 
-vec3 eval_wave_face_point(float z, float s, vec4 sec, float curl, float h) {
-	float cs = clamp(s, 0.0, 1.0);
-	float line_offset_x = (sin(z * 0.020 + u_phases.z) * 2.4 + cos(z * 0.048 + u_phases.x) * (1.4 * u_wave_complexity)) * u_wave_build;
-	float x = 0.0;
-	float y = 0.0;
-	if (cs <= 0.78) {
-		float u = cs / 0.78;
-		float slab_hollow = sec.x * 0.44 - sec.z * 0.32;
-		float steep_exp = clamp(mix(1.42, 2.55, clamp(curl, 0.0, 1.2) / 1.2) + slab_hollow, 1.20, 3.05);
-		x = u_face_width * pow(max(0.0001, 1.0 - u), 1.38);
-		y = h * pow(max(0.0001, u), steep_exp);
-		if (sec.w > 0.1 && u > 0.65) {
-			float wt = (u - 0.65) / 0.35;
-			y += sec.w * wt * wt * 0.75 * u_wave_build;
-		}
-	} else {
-		float v = (cs - 0.78) / 0.22;
-		float throw_scale = clamp(curl + sec.x * 0.20, 0.0, 1.54);
-		float angle = v * 3.14159265 * mix(0.28, 0.96, clamp(throw_scale, 0.0, 1.25) / 1.25);
-		x = sin(angle) * u_lip_throw_x * throw_scale;
-		y = h - (1.0 - cos(angle)) * u_lip_drop_y * throw_scale;
-		y = max(y, 0.08);
-	}
-	return vec3(x + line_offset_x, y, z);
-}
-
-vec3 eval_ocean_point(float z, float param_v, float region) {
-	vec4 sec = eval_section(z);
-	float curl = eval_curl(z, sec);
-	float h = eval_height(z, sec);
-	float line_offset_x = (sin(z * 0.020 + u_phases.z) * 2.4 + cos(z * 0.048 + u_phases.x) * (1.4 * u_wave_complexity)) * u_wave_build;
-
+vec3 eval_ocean_point_cached(float z, float param_v, float region, vec4 sec, float curl, float h, float line_offset_x) {
 	if (region < 0.5) {
-		// Region 0: Main breaking wave face & pitching lip (param_v = s in [0, 1])
-		return eval_wave_face_point(z, param_v, sec, curl, h);
+		float cs = clamp(param_v, 0.0, 1.0);
+		float x = 0.0;
+		float y = 0.0;
+		if (cs <= 0.78) {
+			float u = cs / 0.78;
+			float slab_hollow = sec.x * 0.36 - sec.z * 0.28;
+			float steep_exp = clamp(mix(1.46, 2.38, clamp(curl, 0.0, 1.15) / 1.15) + slab_hollow, 1.24, 2.75);
+			x = u_face_width * pow(max(0.0001, 1.0 - u), 1.48);
+			y = h * pow(max(0.0001, u), steep_exp);
+			if (sec.w > 0.1 && u > 0.65) {
+				float wt = (u - 0.65) / 0.35;
+				y += sec.w * wt * wt * 0.65 * u_wave_build;
+			}
+		} else {
+			float v = (cs - 0.78) / 0.22;
+			float throw_scale = clamp(curl + sec.x * 0.16, 0.0, 1.32);
+			float max_arc = mix(0.32, 0.92, clamp(throw_scale, 0.0, 1.15) / 1.15) * 3.14159265;
+			float angle = v * max_arc;
+			x = sin(angle) * u_lip_throw_x * throw_scale;
+			y = h - (1.0 - cos(angle)) * u_lip_drop_y * (0.55 + 0.45 * throw_scale);
+			y = max(y, 0.14);
+		}
+		return vec3(x + line_offset_x, y, z);
 	} else if (region < 1.5) {
-		// Region 1: Shoreward ocean skirt extending from front trough (x = face_width) toward the golden beach
 		float t_out = clamp(param_v, 0.0, 1.0);
 		float x = line_offset_x + u_face_width + pow(t_out, 1.55) * 165.0;
 		float swell = (
@@ -156,7 +146,6 @@ vec3 eval_ocean_point(float z, float param_v, float region) {
 		) * smoothstep(0.0, 0.12, t_out);
 		return vec3(x, max(-0.25, swell), z);
 	} else {
-		// Region 2: Wave backslope stitched to crest (s=0.78) rolling smoothly offshore into open ocean swells
 		float t_back = clamp(param_v, 0.0, 1.0);
 		float x = line_offset_x - pow(t_back, 1.75) * 260.0;
 		float back_drop = exp(-t_back * 9.5) * h;
@@ -173,35 +162,43 @@ void vertex() {
 	float param_v = UV.y;
 	float region = UV2.x; // 0 = wave face, 1 = shoreward skirt, 2 = offshore backslope
 
-	// Snap base z to small grid increment so vertices glide smoothly without texture swimming
 	float total_len = u_length_behind + u_length_ahead;
 	float z = (u_center_z - u_length_behind) + z_frac * total_len;
-	// Widen skirts along Z so horizon edges stay out of view
 	if (region > 0.5) {
 		z = (u_center_z - u_length_behind * 1.7) + z_frac * (total_len * 1.85);
 	}
 
-	vec3 p = eval_ocean_point(z, param_v, region);
-	float eps_z = (region < 0.5) ? 0.25 : 1.2;
+	// Evaluate Z profile ONCE and reuse for p, pv, and fragment varyings (~45% fewer trig calls!)
+	vec4 sec = eval_section(z);
+	float curl = eval_curl(z, sec);
+	float h = eval_height(z, sec);
+	float line_off = (sin(z * 0.020 + u_phases.z) * 2.2 + cos(z * 0.048 + u_phases.x) * (1.2 * u_wave_complexity)) * u_wave_build;
+
+	vec3 p = eval_ocean_point_cached(z, param_v, region, sec, curl, h, line_off);
+
 	float eps_v = (region < 0.5) ? 0.01 : 0.015;
-	vec3 pz = eval_ocean_point(z + eps_z, param_v, region);
 	vec3 pv;
 	if (param_v + eps_v <= 1.0) {
-		pv = eval_ocean_point(z, param_v + eps_v, region);
+		pv = eval_ocean_point_cached(z, param_v + eps_v, region, sec, curl, h, line_off);
 	} else {
-		pv = p + (p - eval_ocean_point(z, param_v - eps_v, region));
+		pv = p + (p - eval_ocean_point_cached(z, param_v - eps_v, region, sec, curl, h, line_off));
 	}
+
+	float eps_z = (region < 0.5) ? 0.25 : 1.2;
+	float z2 = z + eps_z;
+	vec4 sec2 = eval_section(z2);
+	float curl2 = eval_curl(z2, sec2);
+	float h2 = eval_height(z2, sec2);
+	float line_off2 = (sin(z2 * 0.020 + u_phases.z) * 2.2 + cos(z2 * 0.048 + u_phases.x) * (1.2 * u_wave_complexity)) * u_wave_build;
+	vec3 pz = eval_ocean_point_cached(z2, param_v, region, sec2, curl2, h2, line_off2);
 
 	vec3 tz = normalize(pz - p);
 	vec3 tv = normalize(pv - p);
-	// Orient normal upward on wave face and skirts
 	vec3 nrm = (region < 0.5) ? normalize(cross(tv, tz)) : normalize(cross(tz, tv));
 	if (region > 0.5 && nrm.y < 0.0) {
 		nrm = -nrm;
 	}
 
-	vec4 sec = eval_section(z);
-	float curl = eval_curl(z, sec);
 	float racetrack = clamp(((sin(z * 0.048 + u_phases.x) * 0.6 + sin(z * 0.112 + u_phases.z) * 0.4) - 0.12) / 0.88, 0.0, 1.0) * u_wave_complexity;
 	float backwash = (region < 0.5) ? eval_backwash(z, param_v) : 0.0;
 	float chop = (region < 0.5) ? eval_chop(z, param_v) : 0.0;
@@ -222,11 +219,9 @@ void fragment() {
 	float racetrack = v_wave_data.z;
 	float region = v_wave_data.w;
 
-	// Fast hardware-sampled tileable foam lace & dual-layer scrolling micro-normals (no 3x3 Voronoi loop!)
 	vec2 flow_uv1 = vec2(v_world_pos.z * 0.052 - u_time * flow_speed * 0.065, v_world_pos.x * 0.055 - u_time * 0.055);
 	vec2 flow_uv2 = vec2(v_world_pos.z * 0.088 + u_time * 0.035, v_world_pos.x * 0.082 + u_time * 0.042);
 	if (region < 0.5) {
-		// Stretch foam veins upward toward the pitching lip along the wave face
 		flow_uv1 = vec2(v_world_pos.z * 0.065 - u_time * flow_speed * 0.08, s * 1.85 - u_time * 0.11);
 		flow_uv2 = vec2(v_world_pos.z * 0.11 + u_time * 0.04, s * 2.4 + u_time * 0.07);
 	}
@@ -246,36 +241,31 @@ void fragment() {
 	float thin_wall = 0.0;
 
 	if (region < 0.5) {
-		// Main breaking wave face: deep cobalt trough -> rich emerald-teal face -> darker hollow pocket
 		float face_blend = smoothstep(0.05, 0.72, s) * smoothstep(0.10, 0.85, u_wave_build);
-		vec3 face_col = mix(mid_face_color, hollow_slab_color, clamp(racetrack * 0.52 + smoothstep(0.50, 0.92, curl_norm) * 0.48, 0.0, 1.0));
+		vec3 face_col = mix(mid_face_color, hollow_slab_color, clamp(racetrack * 0.52 + smoothstep(0.45, 0.82, curl_norm) * 0.48, 0.0, 1.0));
 		water_col = mix(deep_trough_color, face_col, face_blend);
 
 		thin_wall = smoothstep(0.42, 0.90, s) * (1.0 - smoothstep(0.96, 1.0, s) * 0.30) * u_wave_build;
 
-		// Multi-layered ocean foam: pitching lip crest, curtain streaks, stretched face lace, closeout boil, backwash
-		float lip_crest = smoothstep(0.73, 0.82, s) * (1.0 - smoothstep(0.88, 0.97, s)) * smoothstep(0.32, 0.88, curl_norm);
+		float lip_crest = smoothstep(0.73, 0.82, s) * (1.0 - smoothstep(0.88, 0.97, s)) * smoothstep(0.32, 0.76, curl_norm);
 		float lip_foam = lip_crest * smoothstep(0.20, 0.60, fbm * 0.72 + lace * 0.48);
-		float curtain_streaks = smoothstep(0.83, 0.98, s) * smoothstep(0.35, 0.78, curl_norm) * smoothstep(0.28, 0.68, fbm * 0.55 + lace * 0.65);
-		float face_lace = smoothstep(0.34, 0.76, s) * smoothstep(0.28, 0.75, curl_norm) * lace * smoothstep(0.42, 0.76, fbm) * 0.48;
-		float closeout_boil = smoothstep(0.66, 0.94, curl_norm) * smoothstep(0.22, 0.58, fbm * 0.68 + lace * 0.46) * smoothstep(0.10, 0.52, s);
+		float curtain_streaks = smoothstep(0.83, 0.98, s) * smoothstep(0.35, 0.72, curl_norm) * smoothstep(0.28, 0.68, fbm * 0.55 + lace * 0.65);
+		float face_lace = smoothstep(0.34, 0.76, s) * smoothstep(0.28, 0.68, curl_norm) * lace * smoothstep(0.42, 0.76, fbm) * 0.48;
+		float closeout_boil = smoothstep(0.70, 0.95, curl_norm) * smoothstep(0.22, 0.58, fbm * 0.68 + lace * 0.46) * smoothstep(0.10, 0.52, s);
 		float backwash_froth = smoothstep(0.20, 0.82, v_backwash) * (0.35 + 0.65 * lace) * 0.72;
 
 		foam_mask = clamp(lip_foam + curtain_streaks * 0.85 + face_lace + closeout_boil * 0.92 + backwash_froth, 0.0, 1.0);
 	} else if (region < 1.5) {
-		// Shoreward ocean: transitions from deep cobalt trough to turquoise coastal shallows + trailing whitewater wash
 		float shallow_t = smoothstep(0.08, 0.78, s);
 		water_col = mix(deep_trough_color, vec3(0.04, 0.36, 0.44), shallow_t * 0.75);
-		// Boiling whitewater wash spreads shoreward behind the breaking lip (v_rel_z < 2.0)
 		float behind_break = smoothstep(4.0, -14.0, v_rel_z) * smoothstep(0.25, 0.85, u_wave_build);
 		float wash_reach = 1.0 - smoothstep(0.02, 0.34, s);
 		float shore_break = smoothstep(0.82, 0.98, s) * smoothstep(0.35, 0.75, lace * 0.7 + fbm * 0.5);
 		foam_mask = clamp(behind_break * wash_reach * smoothstep(0.22, 0.64, fbm * 0.65 + lace * 0.55) * 0.92 + shore_break * 0.78, 0.0, 1.0);
 	} else {
-		// Offshore open ocean & wave backslope
 		float far_t = smoothstep(0.04, 0.42, s);
 		water_col = mix(mid_face_color * 0.82, offshore_deep_color, far_t);
-		float crest_whisp = (1.0 - smoothstep(0.0, 0.05, s)) * smoothstep(0.45, 0.85, curl_norm) * lace * 0.65;
+		float crest_whisp = (1.0 - smoothstep(0.0, 0.05, s)) * smoothstep(0.45, 0.80, curl_norm) * lace * 0.65;
 		float open_whitecap = smoothstep(0.76, 0.96, fbm * 0.6 + bubbles * 0.6) * far_t * 0.14;
 		foam_mask = clamp(crest_whisp + open_whitecap, 0.0, 1.0);
 	}

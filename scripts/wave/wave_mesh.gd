@@ -119,7 +119,9 @@ func _append_grid(
 	for iz in range(z_segs + 1):
 		var u := float(iz) / float(z_segs)
 		for iv in range(v_segs + 1):
-			var v := float(iv) / float(v_segs)
+			var raw_v := float(iv) / float(v_segs)
+			# Cluster extra rings along the steep upper wall and curling barrel lip for smooth tube framing
+			var v := (1.0 - pow(1.0 - raw_v, 1.32)) if region_id < 0.5 else raw_v
 			verts.append(Vector3(0.0, 0.0, 0.0))
 			normals.append(Vector3.UP)
 			uvs.append(Vector2(u, v))

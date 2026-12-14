@@ -54,12 +54,21 @@ func _build_ui() -> void:
 	root.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	add_child(root)
 
+	var win_sz := DisplayServer.window_get_size()
+	var safe := DisplayServer.get_display_safe_area()
+	var right_pad := 24.0
+	var bot_pad := 20.0
+	if win_sz.x > 0 and win_sz.y > 0 and safe.size.x > 0 and safe.size.y > 0:
+		var vp := get_viewport().get_visible_rect().size
+		right_pad = maxf(24.0, float(win_sz.x - (safe.position.x + safe.size.x)) * (vp.x / float(win_sz.x)) + 12.0)
+		bot_pad = maxf(20.0, float(win_sz.y - (safe.position.y + safe.size.y)) * (vp.y / float(win_sz.y)) + 10.0)
+
 	var bar := HBoxContainer.new()
 	bar.set_anchors_preset(Control.PRESET_BOTTOM_RIGHT)
-	bar.offset_left = -500
-	bar.offset_right = -24
-	bar.offset_top = -72
-	bar.offset_bottom = -20
+	bar.offset_left = -(right_pad + 476.0)
+	bar.offset_right = -right_pad
+	bar.offset_top = -(bot_pad + 52.0)
+	bar.offset_bottom = -bot_pad
 	bar.add_theme_constant_override("separation", 8)
 	root.add_child(bar)
 

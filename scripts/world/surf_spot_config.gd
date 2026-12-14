@@ -1,7 +1,7 @@
 class_name SurfSpotConfig
 extends Resource
 
-## Defines one of Dawn Patrol's 3 distinct surf areas: wave physics, ocean shader palette,
+## Defines one of Dawn Patrol's 3 distinct surf areas: concave wave physics, ocean shader palette,
 ## coastal environment colors, lighting/fog mood, and sparse lineup hazard weights.
 
 @export var spot_id: String = "DAWN_REEF"
@@ -11,15 +11,15 @@ extends Resource
 
 @export_group("Wave Physics")
 @export var base_height: float = 5.4
-@export var face_width: float = 14.5
+@export var face_width: float = 8.4
 @export var peel_speed: float = 11.8
-@export var lip_throw_x: float = 4.6
-@export var lip_drop_y: float = 4.2
+@export var lip_throw_x: float = 4.2
+@export var lip_drop_y: float = 3.2
 @export var open_shoulder_length: float = 34.0
 @export var closeout_length: float = 16.0
 @export var wave_complexity: float = 1.0
-@export var chop_amplitude: float = 0.09
-@export var backwash_amplitude: float = 0.30
+@export var chop_amplitude: float = 0.08
+@export var backwash_amplitude: float = 0.24
 @export var wind_strength: float = -0.22
 
 @export_group("Ocean Shader Palette")
@@ -76,15 +76,15 @@ static func _make_dawn_reef() -> SurfSpotConfig:
 	s.subtitle = "Hollow Barrels & Glassy Morning Face"
 	s.difficulty_label = "BARREL REEF"
 	s.base_height = 5.4
-	s.face_width = 14.5
+	s.face_width = 8.4
 	s.peel_speed = 11.8
-	s.lip_throw_x = 4.6
-	s.lip_drop_y = 4.2
+	s.lip_throw_x = 4.2
+	s.lip_drop_y = 3.2
 	s.open_shoulder_length = 34.0
 	s.closeout_length = 16.0
-	s.wave_complexity = 1.02
-	s.chop_amplitude = 0.09
-	s.backwash_amplitude = 0.28
+	s.wave_complexity = 1.0
+	s.chop_amplitude = 0.08
+	s.backwash_amplitude = 0.24
 	s.wind_strength = -0.22
 	s.deep_trough_color = Color(0.012, 0.085, 0.21)
 	s.mid_face_color = Color(0.022, 0.36, 0.46)
@@ -112,17 +112,17 @@ static func _make_emerald_point() -> SurfSpotConfig:
 	s.display_name = "Emerald Point"
 	s.subtitle = "Long Open-Shoulder Carve & Air Wall"
 	s.difficulty_label = "CARVE & AIR"
-	s.base_height = 4.2
-	s.face_width = 16.0
+	s.base_height = 4.3
+	s.face_width = 9.2
 	s.peel_speed = 10.6
 	s.lip_throw_x = 3.2
-	s.lip_drop_y = 2.9
-	s.open_shoulder_length = 42.0
+	s.lip_drop_y = 2.5
+	s.open_shoulder_length = 40.0
 	s.closeout_length = 14.0
 	s.wave_complexity = 0.88
-	s.chop_amplitude = 0.06
-	s.backwash_amplitude = 0.20
-	s.wind_strength = -0.10
+	s.chop_amplitude = 0.05
+	s.backwash_amplitude = 0.16
+	s.wind_strength = -0.12
 	s.deep_trough_color = Color(0.018, 0.13, 0.28)
 	s.mid_face_color = Color(0.030, 0.48, 0.54)
 	s.hollow_slab_color = Color(0.020, 0.30, 0.42)
@@ -150,15 +150,15 @@ static func _make_sunset_slab() -> SurfSpotConfig:
 	s.subtitle = "Heavy Pitching Reef & Spit Boost Tubes"
 	s.difficulty_label = "HEAVY SLAB"
 	s.base_height = 6.6
-	s.face_width = 15.8
+	s.face_width = 8.2
 	s.peel_speed = 12.8
-	s.lip_throw_x = 5.7
-	s.lip_drop_y = 5.1
+	s.lip_throw_x = 5.2
+	s.lip_drop_y = 3.9
 	s.open_shoulder_length = 30.0
-	s.closeout_length = 19.0
-	s.wave_complexity = 1.22
-	s.chop_amplitude = 0.13
-	s.backwash_amplitude = 0.42
+	s.closeout_length = 18.0
+	s.wave_complexity = 1.15
+	s.chop_amplitude = 0.11
+	s.backwash_amplitude = 0.34
 	s.wind_strength = -0.32
 	s.deep_trough_color = Color(0.014, 0.06, 0.16)
 	s.mid_face_color = Color(0.018, 0.28, 0.38)
