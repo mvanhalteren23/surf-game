@@ -1,0 +1,119 @@
+[gd_scene load_steps=18 format=3]
+
+[ext_resource type="Script" path="res://scripts/game_loop.gd" id="1_loop"]
+[ext_resource type="Script" path="res://scripts/wave/wave_surface.gd" id="2_wave_surf"]
+[ext_resource type="Script" path="res://scripts/wave/wave_mesh.gd" id="3_wave_mesh"]
+[ext_resource type="Script" path="res://scripts/surfer/surfer_controller.gd" id="4_surfer"]
+[ext_resource type="Script" path="res://scripts/camera/surf_camera.gd" id="5_cam"]
+[ext_resource type="Script" path="res://scripts/replay/ghost_recorder.gd" id="6_ghost"]
+[ext_resource type="Script" path="res://scripts/input/touch_controls.gd" id="7_touch"]
+[ext_resource type="Script" path="res://scripts/debug/tuner_hud.gd" id="8_hud"]
+[ext_resource type="Script" path="res://scripts/replay/multi_ghost_manager.gd" id="9_mghost"]
+[ext_resource type="Script" path="res://scripts/social/social_client.gd" id="10_sclient"]
+[ext_resource type="Script" path="res://scripts/social/social_hud.gd" id="11_shud"]
+[ext_resource type="Script" path="res://scripts/audio/audio_controller.gd" id="12_audio"]
+[ext_resource type="Texture2D" path="res://assets/sky/dawn_patrol_beach_sky.jpg" id="13_skytex"]
+[ext_resource type="Script" path="res://scripts/world/coastal_backdrop.gd" id="14_coast"]
+
+[sub_resource type="PanoramaSkyMaterial" id="SkyMat_1"]
+panorama = ExtResource("13_skytex")
+energy_multiplier = 1.08
+
+[sub_resource type="Sky" id="Sky_1"]
+sky_material = SubResource("SkyMat_1")
+
+[sub_resource type="Environment" id="Env_1"]
+background_mode = 2
+sky = SubResource("Sky_1")
+tonemap_mode = 2
+ambient_light_source = 3
+ambient_light_sky_contribution = 0.85
+fog_enabled = true
+fog_light_color = Color(0.88, 0.84, 0.78, 1)
+fog_light_energy = 0.92
+fog_density = 0.0014
+fog_aerial_perspective = 0.58
+glow_enabled = true
+glow_intensity = 0.45
+glow_bloom = 0.14
+glow_hdr_threshold = 1.05
+
+[node name="MainGreybox" type="Node3D"]
+script = ExtResource("1_loop")
+
+[node name="WorldEnvironment" type="WorldEnvironment" parent="."]
+environment = SubResource("Env_1")
+
+[node name="DirectionalLight3D" type="DirectionalLight3D" parent="."]
+transform = Transform3D(0.766044, -0.492404, 0.413176, 0, 0.642788, 0.766044, -0.642788, -0.586824, 0.492404, 24, 30, -10)
+light_color = Color(1, 0.92, 0.8, 1)
+light_energy = 1.38
+shadow_enabled = true
+
+[node name="WaveSurface" type="Node" parent="."]
+script = ExtResource("2_wave_surf")
+
+[node name="WaveMesh" type="MeshInstance3D" parent="." node_paths=PackedStringArray("wave_surface", "follow_target")]
+script = ExtResource("3_wave_mesh")
+wave_surface = NodePath("../WaveSurface")
+follow_target = NodePath("../SurferController")
+
+[node name="CoastalBackdrop" type="Node3D" parent="." node_paths=PackedStringArray("follow_target")]
+script = ExtResource("14_coast")
+follow_target = NodePath("../SurferController")
+
+[node name="SurferController" type="Node3D" parent="." node_paths=PackedStringArray("wave_surface", "touch_controls")]
+script = ExtResource("4_surfer")
+wave_surface = NodePath("../WaveSurface")
+touch_controls = NodePath("../TouchLayer/TouchControls")
+
+[node name="SurfCamera" type="Camera3D" parent="." node_paths=PackedStringArray("surfer", "wave_surface")]
+current = true
+far = 1200.0
+script = ExtResource("5_cam")
+surfer = NodePath("../SurferController")
+wave_surface = NodePath("../WaveSurface")
+
+[node name="GhostRecorder" type="Node3D" parent="." node_paths=PackedStringArray("surfer", "wave_surface")]
+script = ExtResource("6_ghost")
+surfer = NodePath("../SurferController")
+wave_surface = NodePath("../WaveSurface")
+
+[node name="MultiGhostManager" type="Node3D" parent="." node_paths=PackedStringArray("surfer", "wave_surface")]
+script = ExtResource("9_mghost")
+surfer = NodePath("../SurferController")
+wave_surface = NodePath("../WaveSurface")
+
+[node name="AudioController" type="Node" parent="." node_paths=PackedStringArray("surfer", "wave_surface")]
+script = ExtResource("12_audio")
+surfer = NodePath("../SurferController")
+wave_surface = NodePath("../WaveSurface")
+
+[node name="SocialClient" type="Node" parent="."]
+script = ExtResource("10_sclient")
+
+[node name="TouchLayer" type="CanvasLayer" parent="."]
+layer = 5
+
+[node name="TouchControls" type="Control" parent="TouchLayer"]
+layout_mode = 3
+anchors_preset = 15
+anchor_right = 1.0
+anchor_bottom = 1.0
+grow_horizontal = 2
+grow_vertical = 2
+script = ExtResource("7_touch")
+
+[node name="TunerHUD" type="CanvasLayer" parent="." node_paths=PackedStringArray("surfer", "wave_surface")]
+layer = 10
+script = ExtResource("8_hud")
+surfer = NodePath("../SurferController")
+wave_surface = NodePath("../WaveSurface")
+
+[node name="SocialHUD" type="CanvasLayer" parent="." node_paths=PackedStringArray("social_client", "surfer", "multi_ghost", "tuner_hud")]
+layer = 11
+script = ExtResource("11_shud")
+social_client = NodePath("../SocialClient")
+surfer = NodePath("../SurferController")
+multi_ghost = NodePath("../MultiGhostManager")
+tuner_hud = NodePath("../TunerHUD")

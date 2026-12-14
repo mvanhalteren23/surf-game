@@ -1,0 +1,84 @@
+name: Build Dawn Patrol APK (Pixel)
+
+on:
+  push:
+    branches: [ main, master ]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build-pixel-apk:
+    name: Export Signed ARM64 APK
+    runs-on: ubuntu-latest
+    container:
+      image: barichello/godot-ci:4.7.2-stable
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Configure Godot templates and Android debug keystore
+        run: |
+          set -e
+          mkdir -p ~/.local/share/godot/export_templates
+          if [ -d /root/.local/share/godot/export_templates/4.7.2.stable ]; then
+            cp -rn /root/.local/share/godot/export_templates/4.7.2.stable ~/.local/share/godot/export_templates/ || true
+          fi
+
+          mkdir -p ~/.android ~/.config/godot
+          KEYSTORE_PATH="$HOME/.android/debug.keystore"
+          if [ ! -f "$KEYSTORE_PATH" ]; then
+            keytool -genkey -v \
+              -keystore "$KEYSTORE_PATH" \
+              -storepass android \
+              -alias androiddebugkey \
+              -keypass android \
+              -keyalg RSA \
+              -keysize 2048 \
+              -validity 10000 \
+              -dname "CN=Dawn Patrol Debug,O=Head Above Digital,C=CA"
+          fi
+
+          SDK_PATH="${ANDROID_SDK_ROOT:-${ANDROID_HOME:-/usr/lib/android-sdk}}"
+          cat > ~/.config/godot/editor_settings-4.tres <<EOF
+          [gd_resource type="EditorSettings" format=3]
+
+          [resource]
+          export/android/android_sdk_path = "${SDK_PATH}"
+          export/android/debug_keystore = "${KEYSTORE_PATH}"
+          export/android/debug_keystore_user = "androiddebugkey"
+          export/android/debug_keystore_pass = "android"
+          EOF
+
+      - name: Import assets headlessly
+        run: |
+          godot --headless --verbose --import || true
+
+      - name: Run headless physics & determinism smoke tests
+        run: |
+          godot --headless --quit-after 10 -s res://tests/run_smoke_tests.gd
+
+      - name: Export DawnPatrol-arm64.apk
+        run: |
+          mkdir -p build/android
+          godot --headless --verbose --export-debug "Android (Pixel)" build/android/DawnPatrol-arm64.apk
+          ls -lh build/android/DawnPatrol-arm64.apk
+
+      - name: Upload APK artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: DawnPatrol-arm64-apk
+          path: build/android/DawnPatrol-arm64.apk
+          retention-days: 30
+
+      - name: Publish 1-tap Pixel Release APK
+        uses: softprops/action-gh-release@v2
+        continue-on-error: true
+        with:
+          tag_name: pixel-latest
+          name: Dawn Patrol — Latest Pixel Build
+          body: "Automated ARM64 debug APK for Pixel 10 Pro XL (`com.headabovedigital.dawnpatrol`). Tap `DawnPatrol-arm64.apk` on your Pixel to download and install."
+          files: build/android/DawnPatrol-arm64.apk
+          make_latest: true

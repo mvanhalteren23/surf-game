@@ -1,0 +1,9 @@
+# Godot 4 cache and build outputs
+.godot/
+build/
+*.translation
+
+# Local keystores and OS junk (keep export_presets.cfg tracked for cloud APK builds)
+*.keystore
+*.jks
+.DS_Store

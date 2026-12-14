@@ -1,0 +1,511 @@
+class_name TunerHUD
+extends CanvasLayer
+
+signal reset_heat_requested
+
+@export var surfer: SurferController
+@export var wave_surface: WaveSurface
+
+var _game_loop: GameLoop
+var _heat_label: Label
+var _timer_label: Label
+var _waves_label: Label
+var _pocket_label: Label
+var _special_bar: ProgressBar
+var _special_label: Label
+var _telemetry_label: Label
+var _banner_label: Label
+var _prompt_label: Label
+var _gauge_label: Label
+var _gauge_bar: ProgressBar
+var _stand_up_btn: Button
+var _special_btn: Button
+var _guides_btn: Button
+var _banner_timer: float = 0.0
+
+var _tuner_panel: PanelContainer
+var _tune_btn: Button
+
+
+func _ready() -> void:
+	layer = 10
+	_game_loop = get_parent() as GameLoop
+	if surfer == null:
+		surfer = get_parent().get_node_or_null("SurferController") as SurferController
+	if wave_surface == null:
+		wave_surface = get_parent().get_node_or_null("WaveSurface") as WaveSurface
+
+	_build_ui()
+	_connect_signals()
+
+
+func _process(delta: float) -> void:
+	if _banner_timer > 0.0:
+		_banner_timer -= delta
+		if _banner_timer <= 0.0:
+			_banner_label.text = ""
+
+	if _game_loop != null:
+		var rem := int(ceilf(_game_loop.time_remaining))
+		var mins := rem / 60
+		var secs := rem % 60
+		_timer_label.text = "TIME: %02d:%02d" % [mins, secs]
+
+	if surfer != null:
+		var state_name: String = SurferController.State.keys()[surfer.state]
+		var board_name: String = SurferController.BoardType.keys()[surfer.board_type]
+		_heat_label.text = "SCORE: %d  |  HEAT: %.2f/20" % [surfer.total_score, surfer.heat_total]
+		_waves_label.text = "TOP 2: %.2f + %.2f  |  LIVE: %.1f  |  FLOW: %.1fx" % [
+			surfer.best_waves[0],
+			surfer.best_waves[1],
+			surfer.live_wave_score,
+			surfer.flow_multiplier,
+		]
+		var pocket_pct := int(roundf(surfer.pocket_ratio * 100.0))
+		var fin_tag := "DRIFT %.0f°" % surfer.fin_slip_deg if surfer.is_fin_drifting else "GRIP %.0f°" % surfer.fin_slip_deg
+		var set_tag := wave_surface.set_label if wave_surface != null else "SET"
+		_telemetry_label.text = "%s (%s) | %.1f m/s | POCKET %d%% | %s | %s (%s)" % [
+			state_name,
+			board_name,
+			surfer.speed_z,
+			pocket_pct,
+			fin_tag,
+			surfer.upcoming_section_name,
+			set_tag,
+		]
+		_update_special_ui()
+		_update_phase_gauge()
+		_update_action_buttons()
+
+
+func _update_special_ui() -> void:
+	if _special_bar == null or surfer == null:
+		return
+	_special_bar.value = surfer.special_meter * 100.0
+	if surfer.special_active:
+		_special_label.text = "SPECIAL ACTIVE! (CHRIST AIR / BENIHANA)"
+		_special_label.add_theme_color_override("font_color", Color(1.0, 0.86, 0.25))
+		_special_bar.modulate = Color(1.0, 0.84, 0.22)
+	else:
+		_special_label.text = "SPECIAL METER: %d%%" % int(roundf(surfer.special_meter * 100.0))
+		_special_label.add_theme_color_override("font_color", Color(0.75, 0.90, 0.98))
+		_special_bar.modulate = Color(0.32, 0.88, 0.96)
+
+
+func _update_action_buttons() -> void:
+	if _stand_up_btn != null and surfer != null:
+		var show_btn := surfer.state == SurferController.State.DROP_IN
+		_stand_up_btn.visible = show_btn
+		if show_btn:
+			var in_sweet := surfer.drop_progress >= surfer.drop_sweet_min and surfer.drop_progress <= surfer.drop_sweet_max
+			_stand_up_btn.modulate = Color(0.42, 0.98, 0.72) if in_sweet else Color(0.92, 0.90, 0.82)
+
+	if _special_btn != null and surfer != null:
+		var show_spec := surfer.special_active and surfer.state == SurferController.State.AIR
+		_special_btn.visible = show_spec
+
+
+func _update_phase_gauge() -> void:
+	match surfer.state:
+		SurferController.State.INTRO_BEACH:
+			_gauge_label.text = "BUILDING WAVE INTRO (%.0f%%) — DOUBLE-TAP TO SKIP" % (surfer.intro_progress * 100.0)
+			_gauge_bar.value = surfer.intro_progress * 100.0
+		SurferController.State.PADDLE:
+			if surfer.duck_dive_alert:
+				_gauge_label.text = "WHITEWATER CHOP — SWIPE DOWN (K) TO DUCK DIVE"
+				_gauge_bar.value = 100.0
+			else:
+				_gauge_label.text = "ARM STAMINA: %.0f%%   |   SWELL ETA: %.0fs" % [
+					surfer.paddle_stamina * 100.0,
+					surfer.paddle_eta_sec,
+				]
+				_gauge_bar.value = surfer.paddle_stamina * 100.0
+		SurferController.State.DROP_IN:
+			_gauge_label.text = "DROP BALANCE: %.0f%%" % [(1.0 - absf(surfer.drop_balance)) * 100.0]
+			_gauge_bar.value = surfer.drop_progress * 100.0
+		SurferController.State.CARVE:
+			if surfer.rail_catch_risk > 0.15:
+				_gauge_label.text = "RAIL BOGGING"
+				_gauge_bar.value = surfer.rail_catch_risk * 100.0
+			else:
+				_gauge_label.text = "BOTTOM TURN DRIVE"
+				_gauge_bar.value = surfer.bottom_turn_charge * 100.0
+		SurferController.State.BARREL:
+			_gauge_label.text = "TUBE SPIT CHARGE: %.0f%%" % (surfer.tube_spit_charge * 100.0)
+			_gauge_bar.value = surfer.tube_spit_charge * 100.0
+		SurferController.State.AIR:
+			var air_ft := surfer.current_air_height_above_lip * 3.28084
+			_gauge_label.text = "AIR HEIGHT: %.1f FT (8 FT MAX) — ALIGN LANDING" % air_ft
+			_gauge_bar.value = clampf((air_ft / 8.0) * 100.0, 0.0, 100.0)
+		_:
+			_gauge_label.text = "WIPEOUT — SPECIAL METER RESET"
+			_gauge_bar.value = 0.0
+
+
+func show_banner(msg: String, color: Color, duration: float = 2.2) -> void:
+	_banner_label.text = msg
+	_banner_label.add_theme_color_override("font_color", color)
+	_banner_timer = duration
+
+
+func _connect_signals() -> void:
+	if surfer == null:
+		return
+	surfer.flow_updated.connect(_on_flow_updated)
+	surfer.trick_landed.connect(_on_trick_landed)
+	surfer.wipeout_occurred.connect(_on_wipeout)
+	surfer.wave_scored.connect(_on_wave_scored)
+	surfer.prompt_updated.connect(_on_prompt_updated)
+	surfer.special_state_changed.connect(_on_special_changed)
+
+
+func _on_special_changed(_meter: float, is_active: bool) -> void:
+	if is_active:
+		show_banner("SPECIAL MODE! CHRIST AIR & BENIHANA UNLOCKED", Color(1.0, 0.86, 0.25), 2.4)
+
+
+func _on_flow_updated(_mult: float, is_critical: bool) -> void:
+	if is_critical:
+		_pocket_label.text = "POSITION: POWER POCKET"
+		_pocket_label.add_theme_color_override("font_color", Color(0.45, 0.96, 0.85))
+	else:
+		_pocket_label.text = "POSITION: OPEN FACE"
+		_pocket_label.add_theme_color_override("font_color", Color(0.78, 0.84, 0.90))
+
+
+func _on_trick_landed(trick_name: String, points: int, freshness: float) -> void:
+	var stale := " (REPEAT)" if freshness < 0.55 else ""
+	var pts_txt := ("  +%d" % points) if points > 0 else ""
+	var col := Color(0.95, 0.78, 0.35) if "SKETCHY" in trick_name else Color(0.88, 0.98, 0.92)
+	if "CHRIST" in trick_name or "BENIHANA" in trick_name or "SPIT" in trick_name:
+		col = Color(1.0, 0.86, 0.28)
+	show_banner("%s%s%s" % [trick_name, pts_txt, stale], col, 1.7)
+
+
+func _on_wipeout(reason: String) -> void:
+	show_banner("WIPEOUT — %s" % reason.replace("_", " "), Color(1.0, 0.38, 0.34), 2.2)
+
+
+func _on_wave_scored(wave_score: float, band: String, judges: Array, _heat_total: float) -> void:
+	var j_txt := "%.1f | %.1f | %.1f" % [judges[0], judges[1], judges[2]] if judges.size() >= 3 else ""
+	var note := ("  —  %s" % surfer.last_judge_note) if (surfer != null and surfer.last_judge_note != "") else ""
+	var col := Color(1.0, 0.88, 0.32) if wave_score >= 8.0 else Color(0.85, 0.96, 0.92)
+	show_banner("%.2f %s  [%s]%s" % [wave_score, band, j_txt, note], col, 3.6)
+
+
+func _on_prompt_updated(msg: String, color: Color) -> void:
+	_prompt_label.text = msg
+	_prompt_label.add_theme_color_override("font_color", color)
+
+
+func _apply_break_preset(preset: String) -> void:
+	if wave_surface == null:
+		return
+	match preset:
+		"PIPELINE":
+			wave_surface.base_height = 5.4
+			wave_surface.face_width = 14.5
+			wave_surface.peel_speed = 11.8
+			wave_surface.lip_throw_x = 4.6
+			wave_surface.lip_drop_y = 4.2
+			wave_surface.chop_amplitude = 0.09
+			show_banner("PIPELINE — 18 FT HOLLOW BARRELS", Color(0.65, 0.95, 1.0), 2.0)
+		"TRESTLES":
+			wave_surface.base_height = 4.0
+			wave_surface.face_width = 15.5
+			wave_surface.peel_speed = 10.6
+			wave_surface.lip_throw_x = 3.2
+			wave_surface.lip_drop_y = 2.9
+			wave_surface.chop_amplitude = 0.06
+			show_banner("LOWERS — HIGH-PERFORMANCE CARVE & AIR WALL", Color(0.65, 0.98, 0.82), 2.0)
+		"TEAHUPOO":
+			wave_surface.base_height = 6.8
+			wave_surface.face_width = 16.0
+			wave_surface.peel_speed = 13.0
+			wave_surface.lip_throw_x = 5.8
+			wave_surface.lip_drop_y = 5.2
+			wave_surface.chop_amplitude = 0.13
+			show_banner("TEAHUPO'O — HEAVY SLAB BARRELS", Color(1.0, 0.68, 0.38), 2.0)
+
+
+func _build_ui() -> void:
+	var root := Control.new()
+	root.set_anchors_preset(Control.PRESET_FULL_RECT)
+	root.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	add_child(root)
+
+	var left_box := VBoxContainer.new()
+	left_box.position = Vector2(24, 16)
+	left_box.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	root.add_child(left_box)
+
+	var top_row := HBoxContainer.new()
+	top_row.add_theme_constant_override("separation", 18)
+	top_row.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	_heat_label = _make_label("SCORE: 0  |  HEAT: 0.00/20", 22, Color.WHITE)
+	_timer_label = _make_label("TIME: 01:30", 20, Color(0.86, 0.94, 0.98))
+	top_row.add_child(_heat_label)
+	top_row.add_child(_timer_label)
+	left_box.add_child(top_row)
+
+	_waves_label = _make_label("TOP 2: 0.00 + 0.00  |  LIVE: 0.0  |  FLOW: 1.0x", 15, Color(0.98, 0.90, 0.55))
+	_pocket_label = _make_label("POSITION: LINEUP", 15, Color(0.78, 0.84, 0.90))
+	_special_label = _make_label("SPECIAL METER: 0%", 13, Color(0.75, 0.90, 0.98))
+	_special_bar = ProgressBar.new()
+	_special_bar.min_value = 0.0
+	_special_bar.max_value = 100.0
+	_special_bar.value = 0.0
+	_special_bar.show_percentage = false
+	_special_bar.custom_minimum_size = Vector2(260, 10)
+	_special_bar.mouse_filter = Control.MOUSE_FILTER_IGNORE
+
+	_telemetry_label = _make_label("INTRO_BEACH | 7.2 m/s", 12, Color(0.72, 0.78, 0.84))
+	left_box.add_child(_waves_label)
+	left_box.add_child(_pocket_label)
+	left_box.add_child(_special_label)
+	left_box.add_child(_special_bar)
+	left_box.add_child(_telemetry_label)
+
+	_banner_label = _make_label("", 24, Color.WHITE)
+	_banner_label.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	_banner_label.set_anchors_preset(Control.PRESET_TOP_WIDE)
+	_banner_label.offset_top = 24
+	_banner_label.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	root.add_child(_banner_label)
+
+	_stand_up_btn = Button.new()
+	_stand_up_btn.text = "STAND UP"
+	_stand_up_btn.visible = false
+	_stand_up_btn.set_anchors_preset(Control.PRESET_CENTER_RIGHT)
+	_stand_up_btn.offset_left = -240
+	_stand_up_btn.offset_right = -36
+	_stand_up_btn.offset_top = 20
+	_stand_up_btn.offset_bottom = 110
+	_stand_up_btn.add_theme_font_size_override("font_size", 24)
+	_stand_up_btn.pressed.connect(func() -> void:
+		if surfer != null:
+			surfer.trigger_stand_up()
+	)
+	root.add_child(_stand_up_btn)
+
+	_special_btn = Button.new()
+	_special_btn.text = "SPECIAL!"
+	_special_btn.visible = false
+	_special_btn.modulate = Color(1.0, 0.86, 0.28)
+	_special_btn.set_anchors_preset(Control.PRESET_CENTER_RIGHT)
+	_special_btn.offset_left = -230
+	_special_btn.offset_right = -36
+	_special_btn.offset_top = -90
+	_special_btn.offset_bottom = -10
+	_special_btn.add_theme_font_size_override("font_size", 22)
+	_special_btn.pressed.connect(func() -> void:
+		if surfer != null:
+			surfer.trigger_special_action()
+	)
+	root.add_child(_special_btn)
+
+	var bottom_box := VBoxContainer.new()
+	bottom_box.set_anchors_preset(Control.PRESET_BOTTOM_WIDE)
+	bottom_box.offset_top = -100
+	bottom_box.offset_bottom = -22
+	bottom_box.offset_left = 320
+	bottom_box.offset_right = -380
+	bottom_box.alignment = BoxContainer.ALIGNMENT_CENTER
+	bottom_box.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	root.add_child(bottom_box)
+
+	_prompt_label = _make_label("", 17, Color(0.88, 0.94, 0.98))
+	_prompt_label.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	bottom_box.add_child(_prompt_label)
+
+	_gauge_label = _make_label("BUILDING WAVE INTRO...", 13, Color(0.84, 0.88, 0.92))
+	_gauge_label.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	bottom_box.add_child(_gauge_label)
+
+	_gauge_bar = ProgressBar.new()
+	_gauge_bar.min_value = 0.0
+	_gauge_bar.max_value = 100.0
+	_gauge_bar.value = 0.0
+	_gauge_bar.show_percentage = false
+	_gauge_bar.custom_minimum_size = Vector2(360, 14)
+	_gauge_bar.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	bottom_box.add_child(_gauge_bar)
+
+	var btn_row := HBoxContainer.new()
+	btn_row.set_anchors_preset(Control.PRESET_TOP_RIGHT)
+	btn_row.offset_left = -250
+	btn_row.offset_right = -24
+	btn_row.offset_top = 20
+	btn_row.offset_bottom = 68
+	btn_row.add_theme_constant_override("separation", 10)
+	root.add_child(btn_row)
+
+	var reset_btn := Button.new()
+	reset_btn.text = "NEW HEAT"
+	reset_btn.custom_minimum_size = Vector2(115, 46)
+	reset_btn.add_theme_font_size_override("font_size", 15)
+	reset_btn.pressed.connect(func() -> void:
+		reset_heat_requested.emit()
+	)
+	btn_row.add_child(reset_btn)
+
+	_tune_btn = Button.new()
+	_tune_btn.text = "TUNE"
+	_tune_btn.custom_minimum_size = Vector2(95, 46)
+	_tune_btn.add_theme_font_size_override("font_size", 15)
+	_tune_btn.pressed.connect(func() -> void:
+		_tuner_panel.visible = not _tuner_panel.visible
+	)
+	btn_row.add_child(_tune_btn)
+
+	_tuner_panel = PanelContainer.new()
+	_tuner_panel.visible = false
+	_tuner_panel.set_anchors_preset(Control.PRESET_TOP_RIGHT)
+	_tuner_panel.offset_left = -390
+	_tuner_panel.offset_right = -24
+	_tuner_panel.offset_top = 78
+	_tuner_panel.offset_bottom = 710
+
+	var bg := StyleBoxFlat.new()
+	bg.bg_color = Color(0.08, 0.10, 0.14, 0.92)
+	bg.corner_radius_top_left = 12
+	bg.corner_radius_top_right = 12
+	bg.corner_radius_bottom_left = 12
+	bg.corner_radius_bottom_right = 12
+	bg.content_margin_left = 16
+	bg.content_margin_right = 16
+	bg.content_margin_top = 12
+	bg.content_margin_bottom = 12
+	_tuner_panel.add_theme_stylebox_override("panel", bg)
+	root.add_child(_tuner_panel)
+
+	var scroll := ScrollContainer.new()
+	scroll.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	scroll.size_flags_vertical = Control.SIZE_EXPAND_FILL
+	_tuner_panel.add_child(scroll)
+
+	var vbox := VBoxContainer.new()
+	vbox.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	vbox.add_theme_constant_override("separation", 8)
+	scroll.add_child(vbox)
+
+	# Switchable Surfer Outfits
+	vbox.add_child(_make_label("SURFER OUTFIT", 14, Color(0.85, 0.96, 0.82)))
+	var outfit_row := HBoxContainer.new()
+	outfit_row.add_theme_constant_override("separation", 6)
+	for entry in [
+		["WETSUIT", SurferRig.OutfitType.DAWN_PATROL_WETSUIT],
+		["SHORTS", SurferRig.OutfitType.TROPICAL_BOARDSHORTS],
+		["JERSEY", SurferRig.OutfitType.PRO_CONTEST_JERSEY],
+	]:
+		var ob := Button.new()
+		ob.text = entry[0]
+		ob.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+		ob.pressed.connect(func() -> void:
+			if surfer != null:
+				surfer.set_outfit_type(entry[1])
+				show_banner("OUTFIT: %s" % surfer.get_outfit_name(), Color(0.82, 0.96, 0.92), 1.6)
+		)
+		outfit_row.add_child(ob)
+	vbox.add_child(outfit_row)
+
+	# Board Quiver Selector
+	vbox.add_child(_make_label("BOARD QUIVER", 14, Color(0.75, 0.92, 0.98)))
+	var board_row := HBoxContainer.new()
+	board_row.add_theme_constant_override("separation", 6)
+	for entry in [
+		["SHORT", SurferController.BoardType.SHORTBOARD],
+		["FISH", SurferController.BoardType.TWIN_FISH],
+		["GUN", SurferController.BoardType.BIG_WAVE_GUN],
+	]:
+		var b := Button.new()
+		b.text = entry[0]
+		b.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+		b.pressed.connect(func() -> void:
+			if surfer != null:
+				surfer.set_board_type(entry[1])
+				show_banner("BOARD: %s" % SurferController.BoardType.keys()[entry[1]], Color(0.82, 0.94, 0.98), 1.6)
+		)
+		board_row.add_child(b)
+	vbox.add_child(board_row)
+
+	# 3 Iconic Surf Areas
+	vbox.add_child(_make_label("SURF AREA", 14, Color(0.98, 0.88, 0.55)))
+	var break_row := HBoxContainer.new()
+	break_row.add_theme_constant_override("separation", 6)
+	for br in ["PIPELINE", "TRESTLES", "TEAHUPOO"]:
+		var br_btn := Button.new()
+		br_btn.text = br
+		br_btn.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+		br_btn.pressed.connect(func() -> void: _apply_break_preset(br))
+		break_row.add_child(br_btn)
+	vbox.add_child(break_row)
+
+	_guides_btn = Button.new()
+	_guides_btn.text = "TRAINING GUIDES: OFF (PURE SIM)"
+	_guides_btn.pressed.connect(func() -> void:
+		if surfer != null:
+			surfer.show_training_guides = not surfer.show_training_guides
+			_guides_btn.text = "TRAINING GUIDES: ON" if surfer.show_training_guides else "TRAINING GUIDES: OFF (PURE SIM)"
+	)
+	vbox.add_child(_guides_btn)
+
+	if wave_surface != null:
+		_add_slider(vbox, "Peel Speed", 7.0, 18.0, 0.4, wave_surface.peel_speed,
+			func(v: float) -> void: wave_surface.peel_speed = v)
+		_add_slider(vbox, "Wave Height (m)", 3.0, 8.5, 0.2, wave_surface.base_height,
+			func(v: float) -> void: wave_surface.base_height = v)
+		_add_slider(vbox, "Swell Chop", 0.0, 0.30, 0.02, wave_surface.chop_amplitude,
+			func(v: float) -> void: wave_surface.chop_amplitude = v)
+		_add_slider(vbox, "Wave Complexity", 0.4, 1.6, 0.1, wave_surface.wave_complexity,
+			func(v: float) -> void: wave_surface.wave_complexity = v)
+		_add_slider(vbox, "Backwash Bumps", 0.0, 0.8, 0.05, wave_surface.backwash_amplitude,
+			func(v: float) -> void: wave_surface.backwash_amplitude = v)
+		_add_slider(vbox, "Wind (-Off/+Cross)", -0.8, 0.8, 0.1, wave_surface.wind_strength,
+			func(v: float) -> void: wave_surface.wind_strength = v)
+
+	if surfer != null:
+		_add_slider(vbox, "Air Cap (m, 2.44=8ft)", 1.5, 2.44, 0.08, surfer.max_air_height_above_lip_m,
+			func(v: float) -> void: surfer.max_air_height_above_lip_m = v)
+		_add_slider(vbox, "Rail Grip", 2.0, 8.5, 0.2, surfer.rail_grip,
+			func(v: float) -> void: surfer.rail_grip = v)
+		_add_slider(vbox, "Pump Boost", 1.0, 6.0, 0.2, surfer.pump_speed_boost,
+			func(v: float) -> void: surfer.pump_speed_boost = v)
+
+
+func _add_slider(
+	parent: VBoxContainer,
+	title: String,
+	min_v: float,
+	max_v: float,
+	step_v: float,
+	init_v: float,
+	on_change: Callable
+) -> void:
+	var row := VBoxContainer.new()
+	row.add_theme_constant_override("separation", 2)
+
+	var lbl := _make_label("%s: %.2f" % [title, init_v], 13, Color(0.92, 0.94, 0.98))
+	var slider := HSlider.new()
+	slider.min_value = min_v
+	slider.max_value = max_v
+	slider.step = step_v
+	slider.value = init_v
+	slider.custom_minimum_size = Vector2(280, 22)
+	slider.value_changed.connect(func(v: float) -> void:
+		lbl.text = "%s: %.2f" % [title, v]
+		on_change.call(v)
+	)
+
+	row.add_child(lbl)
+	row.add_child(slider)
+	parent.add_child(row)
+
+
+func _make_label(txt: String, size: int, color: Color) -> Label:
+	var lbl := Label.new()
+	lbl.text = txt
+	lbl.add_theme_font_size_override("font_size", size)
+	lbl.add_theme_color_override("font_color", color)
+	lbl.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	return lbl

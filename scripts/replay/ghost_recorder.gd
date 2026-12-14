@@ -1,0 +1,218 @@
+class_name GhostRecorder
+extends Node3D
+
+signal recording_finished(compressed_bytes: int, base64_payload: String)
+signal playback_finished
+
+const MAGIC_HEADER: int = 0x53555246
+const FORMAT_VERSION: int = 1
+const SAMPLE_HZ: int = 15
+const SAMPLE_DT: float = 1.0 / float(SAMPLE_HZ)
+const MAX_FRAMES: int = 1800
+
+@export var surfer: SurferController
+@export var wave_surface: WaveSurface
+@export var ghost_color: Color = Color(1.0, 0.85, 0.25, 0.48)
+
+var is_recording: bool = false
+var is_playing: bool = false
+
+var _rec_accum: float = 0.0
+var _rec_frames: Array[Dictionary] = []
+
+var _play_frames: Array[Dictionary] = []
+var _play_time: float = 0.0
+var _ghost_mesh_root: Node3D
+
+
+func _ready() -> void:
+	if surfer == null:
+		surfer = get_parent().get_node_or_null("SurferController") as SurferController
+	if wave_surface == null:
+		wave_surface = get_parent().get_node_or_null("WaveSurface") as WaveSurface
+	_build_ghost_visual()
+	_ghost_mesh_root.visible = false
+
+
+func _physics_process(delta: float) -> void:
+	if is_recording and surfer != null:
+		_rec_accum += delta
+		while _rec_accum >= SAMPLE_DT:
+			_rec_accum -= SAMPLE_DT
+			_capture_frame()
+
+	if is_playing and _play_frames.size() >= 2:
+		_step_playback(delta)
+
+
+func start_recording() -> void:
+	_rec_frames.clear()
+	_rec_accum = 0.0
+	is_recording = true
+	_capture_frame()
+
+
+func stop_recording(final_score: int) -> String:
+	is_recording = false
+	var seed_val := wave_surface.swell_seed if wave_surface != null else 0
+	var compressed := _encode_frames(_rec_frames, seed_val, final_score)
+	var b64 := Marshalls.raw_to_base64(compressed)
+	recording_finished.emit(compressed.size(), b64)
+	return b64
+
+
+func start_playback_from_base64(b64_payload: String) -> bool:
+	var raw := Marshalls.base64_to_raw(b64_payload)
+	var decoded := _decode_frames(raw)
+	if decoded.is_empty():
+		return false
+	_play_frames = decoded["frames"]
+	_play_time = 0.0
+	is_playing = true
+	_ghost_mesh_root.visible = true
+	return true
+
+
+func stop_playback() -> void:
+	is_playing = false
+	_ghost_mesh_root.visible = false
+
+
+func save_local_best(b64_payload: String, path: String = "user://daily_best_ghost.b64") -> void:
+	var f := FileAccess.open(path, FileAccess.WRITE)
+	if f != null:
+		f.store_string(b64_payload)
+
+
+func load_local_best(path: String = "user://daily_best_ghost.b64") -> String:
+	if not FileAccess.file_exists(path):
+		return ""
+	return FileAccess.get_file_as_string(path)
+
+
+func _capture_frame() -> void:
+	if _rec_frames.size() >= MAX_FRAMES or surfer == null:
+		return
+	var rot := surfer.global_basis.get_euler()
+	_rec_frames.append({
+		"pos": surfer.global_position,
+		"rot": rot,
+		"state": int(surfer.state),
+	})
+
+
+func _step_playback(delta: float) -> void:
+	_play_time += delta
+	var float_idx := _play_time * float(SAMPLE_HZ)
+	var idx_a := int(floorf(float_idx))
+	var idx_b := idx_a + 1
+
+	if idx_b >= _play_frames.size():
+		stop_playback()
+		playback_finished.emit()
+		return
+
+	var alpha := float_idx - float(idx_a)
+	var fa := _play_frames[idx_a]
+	var fb := _play_frames[idx_b]
+
+	var pos_a: Vector3 = fa["pos"]
+	var pos_b: Vector3 = fb["pos"]
+	var qa := Quaternion.from_euler(fa["rot"])
+	var qb := Quaternion.from_euler(fb["rot"])
+
+	_ghost_mesh_root.global_position = pos_a.lerp(pos_b, alpha)
+	_ghost_mesh_root.global_basis = Basis(qa.slerp(qb, alpha))
+
+	var in_barrel: bool = int(fa["state"]) == int(SurferController.State.BARREL)
+	var target_sy := 0.70 if in_barrel else 1.0
+	_ghost_mesh_root.scale.y = lerpf(_ghost_mesh_root.scale.y, target_sy, 0.25)
+
+
+func _encode_frames(frames: Array[Dictionary], swell_seed: int, score: int) -> PackedByteArray:
+	var buf := StreamPeerBuffer.new()
+	buf.put_u32(MAGIC_HEADER)
+	buf.put_u8(FORMAT_VERSION)
+	buf.put_u8(SAMPLE_HZ)
+	buf.put_u16(frames.size())
+	buf.put_u32(swell_seed)
+	buf.put_u32(maxi(score, 0))
+
+	for f in frames:
+		var p: Vector3 = f["pos"]
+		var r: Vector3 = f["rot"]
+		buf.put_16(clampi(int(roundf(p.x * 100.0)), -32767, 32767))
+		buf.put_16(clampi(int(roundf(p.y * 100.0)), -32767, 32767))
+		buf.put_float(p.z)
+		buf.put_16(clampi(int(roundf(r.x * 1000.0)), -32767, 32767))
+		buf.put_16(clampi(int(roundf(r.y * 1000.0)), -32767, 32767))
+		buf.put_16(clampi(int(roundf(r.z * 1000.0)), -32767, 32767))
+		buf.put_u8(clampi(int(f["state"]), 0, 255))
+
+	return buf.data_array.compress(FileAccess.COMPRESSION_GZIP)
+
+
+func _decode_frames(compressed: PackedByteArray) -> Dictionary:
+	if compressed.is_empty():
+		return {}
+	var raw := compressed.decompress_dynamic(-1, FileAccess.COMPRESSION_GZIP)
+	if raw.size() < 16:
+		return {}
+
+	var buf := StreamPeerBuffer.new()
+	buf.data_array = raw
+	if buf.get_u32() != MAGIC_HEADER:
+		return {}
+
+	var _ver := buf.get_u8()
+	var _hz := buf.get_u8()
+	var count := buf.get_u16()
+	var swell_seed := buf.get_u32()
+	var score := buf.get_u32()
+
+	var frames: Array[Dictionary] = []
+	frames.resize(count)
+	for i in range(count):
+		var px := float(buf.get_16()) / 100.0
+		var py := float(buf.get_16()) / 100.0
+		var pz := buf.get_float()
+		var rx := float(buf.get_16()) / 1000.0
+		var ry := float(buf.get_16()) / 1000.0
+		var rz := float(buf.get_16()) / 1000.0
+		var st := buf.get_u8()
+		frames[i] = {
+			"pos": Vector3(px, py, pz),
+			"rot": Vector3(rx, ry, rz),
+			"state": st,
+		}
+
+	return {"seed": swell_seed, "score": score, "frames": frames}
+
+
+func _build_ghost_visual() -> void:
+	_ghost_mesh_root = Node3D.new()
+	add_child(_ghost_mesh_root)
+
+	var mat := StandardMaterial3D.new()
+	mat.albedo_color = ghost_color
+	mat.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
+	mat.emission_enabled = true
+	mat.emission = Color(ghost_color.r, ghost_color.g, ghost_color.b)
+	mat.emission_energy_multiplier = 0.85
+
+	var board := MeshInstance3D.new()
+	var board_mesh := BoxMesh.new()
+	board_mesh.size = Vector3(0.55, 0.08, 2.05)
+	board.mesh = board_mesh
+	board.material_override = mat
+	board.position = Vector3(0.0, 0.05, 0.0)
+	_ghost_mesh_root.add_child(board)
+
+	var body := MeshInstance3D.new()
+	var cap := CapsuleMesh.new()
+	cap.radius = 0.24
+	cap.height = 1.45
+	body.mesh = cap
+	body.material_override = mat
+	body.position = Vector3(0.0, 0.88, 0.0)
+	_ghost_mesh_root.add_child(body)
