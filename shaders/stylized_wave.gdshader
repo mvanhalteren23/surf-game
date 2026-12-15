@@ -148,7 +148,8 @@ vec3 eval_ocean_point_cached(float z, float param_v, float region, vec4 sec, flo
 	} else {
 		float t_back = clamp(param_v, 0.0, 1.0);
 		float x = line_offset_x - pow(t_back, 1.75) * 260.0;
-		float back_drop = exp(-t_back * 9.5) * h;
+		float wedge_crest = (sec.w > 0.1) ? (sec.w * 0.65 * u_wave_build) : 0.0;
+		float back_drop = exp(-t_back * 9.5) * (h + wedge_crest);
 		float rolling_swells = (
 			sin(x * 0.055 - u_time * 1.35 + z * 0.012 + u_phases.x) * 0.85
 			+ sin(x * 0.115 - u_time * 1.85 - z * 0.020 + u_phases.y) * 0.38
@@ -200,8 +201,9 @@ void vertex() {
 	}
 
 	float racetrack = clamp(((sin(z * 0.048 + u_phases.x) * 0.6 + sin(z * 0.112 + u_phases.z) * 0.4) - 0.12) / 0.88, 0.0, 1.0) * u_wave_complexity;
-	float backwash = (region < 0.5) ? eval_backwash(z, param_v) : 0.0;
-	float chop = (region < 0.5) ? eval_chop(z, param_v) : 0.0;
+	float seam_fade = smoothstep(0.0, 0.08, param_v);
+	float backwash = (region < 0.5) ? eval_backwash(z, param_v) * seam_fade : 0.0;
+	float chop = (region < 0.5) ? eval_chop(z, param_v) * seam_fade : 0.0;
 
 	p += nrm * (chop + backwash);
 

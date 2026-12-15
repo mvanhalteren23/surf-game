@@ -380,15 +380,15 @@ func _build_ui() -> void:
 
 	var bottom_box := VBoxContainer.new()
 	bottom_box.set_anchors_preset(Control.PRESET_BOTTOM_WIDE)
-	bottom_box.offset_top = -(ins.w + 80.0)
+	bottom_box.offset_top = -(ins.w + 78.0)
 	bottom_box.offset_bottom = -ins.w
-	bottom_box.offset_left = 320
-	bottom_box.offset_right = -380
+	bottom_box.offset_left = ins.x
+	bottom_box.offset_right = -(ins.z + 498.0)
 	bottom_box.alignment = BoxContainer.ALIGNMENT_CENTER
 	bottom_box.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	root.add_child(bottom_box)
 
-	_prompt_label = _make_label("", 17, Color(0.88, 0.94, 0.98))
+	_prompt_label = _make_label("", 16, Color(0.88, 0.94, 0.98))
 	_prompt_label.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 	bottom_box.add_child(_prompt_label)
 
@@ -401,7 +401,7 @@ func _build_ui() -> void:
 	_gauge_bar.max_value = 100.0
 	_gauge_bar.value = 0.0
 	_gauge_bar.show_percentage = false
-	_gauge_bar.custom_minimum_size = Vector2(360, 14)
+	_gauge_bar.custom_minimum_size = Vector2(300, 14)
 	_gauge_bar.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	bottom_box.add_child(_gauge_bar)
 
@@ -429,16 +429,21 @@ func _build_ui() -> void:
 	_tune_btn.add_theme_font_size_override("font_size", 15)
 	_tune_btn.pressed.connect(func() -> void:
 		_tuner_panel.visible = not _tuner_panel.visible
+		if _tuner_panel.visible:
+			_sync_sliders_from_state()
 	)
 	btn_row.add_child(_tune_btn)
 
 	_tuner_panel = PanelContainer.new()
 	_tuner_panel.visible = false
-	_tuner_panel.set_anchors_preset(Control.PRESET_TOP_RIGHT)
-	_tuner_panel.offset_left = -390
-	_tuner_panel.offset_right = -24
-	_tuner_panel.offset_top = 78
-	_tuner_panel.offset_bottom = 710
+	_tuner_panel.anchor_left = 1.0
+	_tuner_panel.anchor_right = 1.0
+	_tuner_panel.anchor_top = 0.0
+	_tuner_panel.anchor_bottom = 1.0
+	_tuner_panel.offset_left = -(ins.z + 366.0)
+	_tuner_panel.offset_right = -ins.z
+	_tuner_panel.offset_top = ins.y + 62.0
+	_tuner_panel.offset_bottom = -(ins.w + 68.0)
 
 	var bg := StyleBoxFlat.new()
 	bg.bg_color = Color(0.08, 0.10, 0.14, 0.92)
@@ -511,7 +516,10 @@ func _build_ui() -> void:
 		var br_btn := Button.new()
 		br_btn.text = br
 		br_btn.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-		br_btn.pressed.connect(func() -> void: _apply_break_preset(br))
+		br_btn.pressed.connect(func() -> void:
+			_apply_break_preset(br)
+			_sync_sliders_from_state()
+		)
 		break_row.add_child(br_btn)
 	vbox.add_child(break_row)
 
@@ -524,27 +532,56 @@ func _build_ui() -> void:
 	)
 	vbox.add_child(_guides_btn)
 
+	var hazards_btn := Button.new()
+	hazards_btn.text = "LINEUP HAZARDS: ON"
+	hazards_btn.pressed.connect(func() -> void:
+		if _game_loop != null and _game_loop.hazard_manager != null:
+			var hm := _game_loop.hazard_manager
+			hm.enabled = not hm.enabled
+			if not hm.enabled:
+				hm.reset_hazards()
+			hazards_btn.text = "LINEUP HAZARDS: ON" if hm.enabled else "LINEUP HAZARDS: OFF"
+	)
+	vbox.add_child(hazards_btn)
+
 	if wave_surface != null:
 		_add_slider(vbox, "Peel Speed", 7.0, 18.0, 0.4, wave_surface.peel_speed,
-			func(v: float) -> void: wave_surface.peel_speed = v)
+			func(v: float) -> void: wave_surface.peel_speed = v,
+			func() -> float: return wave_surface.peel_speed)
 		_add_slider(vbox, "Wave Height (m)", 3.0, 8.5, 0.2, wave_surface.base_height,
-			func(v: float) -> void: wave_surface.base_height = v)
+			func(v: float) -> void: wave_surface.base_height = v,
+			func() -> float: return wave_surface.base_height)
 		_add_slider(vbox, "Swell Chop", 0.0, 0.30, 0.02, wave_surface.chop_amplitude,
-			func(v: float) -> void: wave_surface.chop_amplitude = v)
+			func(v: float) -> void: wave_surface.chop_amplitude = v,
+			func() -> float: return wave_surface.chop_amplitude)
 		_add_slider(vbox, "Wave Complexity", 0.4, 1.6, 0.1, wave_surface.wave_complexity,
-			func(v: float) -> void: wave_surface.wave_complexity = v)
+			func(v: float) -> void: wave_surface.wave_complexity = v,
+			func() -> float: return wave_surface.wave_complexity)
 		_add_slider(vbox, "Backwash Bumps", 0.0, 0.8, 0.05, wave_surface.backwash_amplitude,
-			func(v: float) -> void: wave_surface.backwash_amplitude = v)
+			func(v: float) -> void: wave_surface.backwash_amplitude = v,
+			func() -> float: return wave_surface.backwash_amplitude)
 		_add_slider(vbox, "Wind (-Off/+Cross)", -0.8, 0.8, 0.1, wave_surface.wind_strength,
-			func(v: float) -> void: wave_surface.wind_strength = v)
+			func(v: float) -> void: wave_surface.wind_strength = v,
+			func() -> float: return wave_surface.wind_strength)
 
 	if surfer != null:
 		_add_slider(vbox, "Air Cap (m, 2.44=8ft)", 1.5, 2.44, 0.08, surfer.max_air_height_above_lip_m,
-			func(v: float) -> void: surfer.max_air_height_above_lip_m = v)
+			func(v: float) -> void: surfer.max_air_height_above_lip_m = v,
+			func() -> float: return surfer.max_air_height_above_lip_m)
 		_add_slider(vbox, "Rail Grip", 2.0, 8.5, 0.2, surfer.rail_grip,
-			func(v: float) -> void: surfer.rail_grip = v)
+			func(v: float) -> void: surfer.rail_grip = v,
+			func() -> float: return surfer.rail_grip)
 		_add_slider(vbox, "Pump Boost", 1.0, 6.0, 0.2, surfer.pump_speed_boost,
-			func(v: float) -> void: surfer.pump_speed_boost = v)
+			func(v: float) -> void: surfer.pump_speed_boost = v,
+			func() -> float: return surfer.pump_speed_boost)
+
+
+var _slider_sync_hooks: Array[Callable] = []
+
+
+func _sync_sliders_from_state() -> void:
+	for hook in _slider_sync_hooks:
+		hook.call()
 
 
 func _add_slider(
@@ -554,7 +591,8 @@ func _add_slider(
 	max_v: float,
 	step_v: float,
 	init_v: float,
-	on_change: Callable
+	on_change: Callable,
+	getter: Callable = Callable()
 ) -> void:
 	var row := VBoxContainer.new()
 	row.add_theme_constant_override("separation", 2)
@@ -570,6 +608,12 @@ func _add_slider(
 		lbl.text = "%s: %.2f" % [title, v]
 		on_change.call(v)
 	)
+	if getter.is_valid():
+		_slider_sync_hooks.append(func() -> void:
+			var cur: float = float(getter.call())
+			slider.set_value_no_signal(cur)
+			lbl.text = "%s: %.2f" % [title, cur]
+		)
 
 	row.add_child(lbl)
 	row.add_child(slider)

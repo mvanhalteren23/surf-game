@@ -102,7 +102,8 @@ func start_new_heat() -> void:
 	if ghost_recorder != null:
 		var saved_b64 := ghost_recorder.load_local_best()
 		if not saved_b64.is_empty():
-			ghost_recorder.start_playback_from_base64(saved_b64)
+			var seed_check := wave_surface.swell_seed if wave_surface != null else -1
+			ghost_recorder.start_playback_from_base64(saved_b64, seed_check)
 		ghost_recorder.start_recording()
 
 

@@ -62,7 +62,7 @@ enum BoardType { SHORTBOARD, TWIN_FISH, BIG_WAVE_GUN }
 ## Grounded air cap: 8.0 feet (2.44 meters) maximum height above local wave lip crest
 @export var max_air_height_above_lip_m: float = 2.44
 @export var air_gravity: float = 17.5
-@export var spin_speed_deg: float = 440.0
+@export var spin_speed_deg: float = 480.0
 @export var manual_air_spin_rate: float = 230.0
 @export var clean_spin_tolerance_deg: float = 22.0
 @export var sketchy_spin_tolerance_deg: float = 36.0
@@ -189,6 +189,7 @@ var _active_air_trick: String = ""
 var _apex_slowmo_used: bool = false
 var _air_trick_lockout_timer: float = 0.0
 var _launch_buffer_timer: float = 0.0
+var _face_trick_cooldown: float = 0.0
 var _pending_tricks: Array[String] = []
 
 # Wipeout kinematics
@@ -251,6 +252,8 @@ func _physics_process(delta: float) -> void:
 		_air_trick_lockout_timer = maxf(0.0, _air_trick_lockout_timer - delta)
 	if _launch_buffer_timer > 0.0:
 		_launch_buffer_timer = maxf(0.0, _launch_buffer_timer - delta)
+	if _face_trick_cooldown > 0.0:
+		_face_trick_cooldown = maxf(0.0, _face_trick_cooldown - delta)
 
 	var special_ended := trick_system.tick_special(delta)
 	if special_ended:
@@ -979,7 +982,8 @@ func _launch_air(sample: Dictionary) -> void:
 		max_air_height_above_lip_m
 	)
 	var up_boost := sqrt(2.0 * air_gravity * desired_apex_m)
-	var out_boost := clampf((2.6 + bottom_turn_charge * 1.2) * _board_air_boost, 2.2, 4.4)
+	# Scale outward projection to the concave wave face width so airs land back in the transition (s ~ 0.35..0.55)
+	var out_boost := clampf(wave_surface.face_width * (0.16 + bottom_turn_charge * 0.07) * _board_air_boost, 1.35, 2.45)
 	_air_vel = Vector3(out_boost, up_boost, speed_z * 0.96)
 
 	_air_spin_deg = 0.0
@@ -998,7 +1002,9 @@ func _step_air(delta: float) -> void:
 	var steer := touch_controls.steer_input if touch_controls else Vector2.ZERO
 	_air_vel.y -= air_gravity * delta
 	var wind_v := wave_surface.get_wind_vector()
-	_air_vel += wind_v * 0.16 * delta
+	_air_vel += wind_v * 0.12 * delta
+	# Subtle mid-air body drift lets players pull back onto the upper face or push deeper into transition
+	_air_vel.x = clampf(_air_vel.x - steer.y * 1.4 * delta, 0.6, 3.2)
 	_air_pos += _air_vel * delta
 
 	# Hard-cap apex height at 8.0 ft (2.44 m) above local lip crest so airs stay grounded and realistic
@@ -1180,10 +1186,12 @@ func _on_paddle_stroke() -> void:
 	if state == State.PADDLE and _duck_dive_timer <= 0.0:
 		if paddle_stamina <= 0.04:
 			return
-		var rhythm_eff := 1.0 if _time_since_stroke >= 0.36 else 0.44
-		var drain := stamina_drain_stroke * (1.0 if _time_since_stroke >= 0.36 else 1.65)
+		var rhythm_eff := 1.0 if _time_since_stroke >= 0.34 else 0.55
+		var drain := stamina_drain_stroke * (1.0 if _time_since_stroke >= 0.34 else 1.25)
 		paddle_stamina = maxf(0.0, paddle_stamina - drain)
-		speed_z = minf(wave_surface.peel_speed * 1.12, speed_z + paddle_stroke_boost * _board_planing_area * rhythm_eff)
+		var pre_rel_z := wave_z - wave_surface.get_break_z()
+		var paddle_cap := wave_surface.peel_speed * (1.06 if pre_rel_z <= 15.0 else 0.78)
+		speed_z = minf(paddle_cap, speed_z + paddle_stroke_boost * _board_planing_area * rhythm_eff)
 		_time_since_stroke = 0.0
 		_vibrate(14)
 
@@ -1215,14 +1223,13 @@ func _on_special_triggered() -> void:
 			prompt_updated.emit("SPECIAL MODE ACTIVATED! AIR SIGNATURE TRICKS UNLOCKED!", Color(1.0, 0.86, 0.28))
 		return
 
-	# Execute signature special trick when airborne
+	# Execute signature special trick when airborne (both land cleanly without forced 180 crookedness)
 	if state == State.AIR:
 		var steer := touch_controls.steer_input if touch_controls else Vector2.ZERO
 		var sig_id := "CHRIST_AIR" if steer.x >= 0.0 else "BENIHANA"
 		if sig_id not in _pending_tricks:
-			_active_grab_timer = 0.60
+			_active_grab_timer = 0.62
 			_active_air_trick = sig_id
-			_target_spin_deg += 180.0 if sig_id == "BENIHANA" else 0.0
 			_pending_tricks.append(sig_id)
 			_vibrate(32)
 
@@ -1248,8 +1255,8 @@ func _on_trick_swiped(_dir: Vector2, trick_name: String) -> void:
 					_pending_tricks.append("BIG_SPIN")
 			"POP_SHUVIT":
 				if "POP_SHUVIT" not in _pending_tricks:
-					_target_spin_deg += 180.0
-					_active_grab_timer = 0.35
+					_target_spin_deg += 360.0
+					_active_grab_timer = 0.38
 					_active_air_trick = "POP_SHUVIT"
 					_pending_tricks.append("POP_SHUVIT")
 			"INDY_GRAB", "TAIL_GRAB", "STALEFISH", "METHOD_AIR":
@@ -1257,7 +1264,7 @@ func _on_trick_swiped(_dir: Vector2, trick_name: String) -> void:
 					_active_grab_timer = 0.48
 					_active_air_trick = trick_name
 					_pending_tricks.append(trick_name)
-	elif state == State.CARVE and wave_s >= 0.36:
+	elif state == State.CARVE and wave_s >= 0.36 and _face_trick_cooldown <= 0.0:
 		# Face & Lip tricks directly on the wave face and lip
 		var move_id := ""
 		if wave_s >= 0.70 and trick_name in ["TAIL_GRAB", "INDY_GRAB", "METHOD_AIR"]:
@@ -1274,6 +1281,7 @@ func _on_trick_swiped(_dir: Vector2, trick_name: String) -> void:
 		if move_id == "":
 			return
 
+		_face_trick_cooldown = 0.45
 		s_vel = -0.62 if move_id != "LIP_FLOATER" else -0.25
 		var drift_bonus := 1.15 if is_fin_drifting else 1.0
 		var pocket_bonus := 1.20 if trick_system.is_critical_pocket else 0.85

@@ -61,10 +61,13 @@ func stop_recording(final_score: int) -> String:
 	return b64
 
 
-func start_playback_from_base64(b64_payload: String) -> bool:
+func start_playback_from_base64(b64_payload: String, expected_seed: int = -1) -> bool:
 	var raw := Marshalls.base64_to_raw(b64_payload)
 	var decoded := _decode_frames(raw)
 	if decoded.is_empty():
+		return false
+	if expected_seed >= 0 and int(decoded.get("seed", -1)) != expected_seed:
+		stop_playback()
 		return false
 	_play_frames = decoded["frames"]
 	_play_time = 0.0
