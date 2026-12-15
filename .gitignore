@@ -1,6 +1,7 @@
 # Godot 4 cache and build outputs
 .godot/
 build/
+android/
 *.translation
 
 # Local keystores and OS junk (keep export_presets.cfg tracked for cloud APK builds)

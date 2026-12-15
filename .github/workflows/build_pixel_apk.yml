@@ -10,7 +10,7 @@ permissions:
 
 jobs:
   build-pixel-apk:
-    name: Export Signed ARM64 APK
+    name: Export Signed ARM64 Release APK (Gradle)
     runs-on: ubuntu-latest
     container:
       image: barichello/godot-ci:4.7.2
@@ -19,8 +19,9 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v4
 
-      - name: Configure Godot templates and persistent Android debug keystore
+      - name: Configure Godot templates, Android SDK, and persistent release keystore
         env:
+          ANDROID_RELEASE_KEYSTORE_B64: ${{ secrets.ANDROID_RELEASE_KEYSTORE_B64 }}
           ANDROID_DEBUG_KEYSTORE_B64: ${{ secrets.ANDROID_DEBUG_KEYSTORE_B64 }}
         run: |
           set -e
@@ -30,24 +31,51 @@ jobs:
           fi
 
           mkdir -p ~/.android ~/.config/godot
-          KEYSTORE_PATH="$HOME/.android/debug.keystore"
+          DEBUG_KS="$HOME/.android/debug.keystore"
+          RELEASE_KS="$HOME/.android/release.keystore"
+
           if [ -n "$ANDROID_DEBUG_KEYSTORE_B64" ]; then
-            echo "$ANDROID_DEBUG_KEYSTORE_B64" | base64 -d > "$KEYSTORE_PATH"
-            echo "Restored persistent debug keystore from repository secret."
-          elif [ ! -f "$KEYSTORE_PATH" ]; then
+            echo "$ANDROID_DEBUG_KEYSTORE_B64" | base64 -d > "$DEBUG_KS"
+          elif [ ! -f "$DEBUG_KS" ]; then
             keytool -genkey -v \
-              -keystore "$KEYSTORE_PATH" \
+              -keystore "$DEBUG_KS" \
               -storepass android \
               -alias androiddebugkey \
               -keypass android \
               -keyalg RSA \
+              -sigalg SHA256withRSA \
               -keysize 2048 \
               -validity 10000 \
               -dname "CN=Dawn Patrol Debug,O=Head Above Digital,C=CA"
           fi
 
+          if [ -n "$ANDROID_RELEASE_KEYSTORE_B64" ]; then
+            echo "$ANDROID_RELEASE_KEYSTORE_B64" | base64 -d > "$RELEASE_KS"
+            echo "Restored persistent SHA256withRSA release keystore from secret."
+          else
+            cp "$DEBUG_KS" "$RELEASE_KS"
+          fi
+
           SDK_PATH="${ANDROID_SDK_ROOT:-${ANDROID_HOME:-/usr/lib/android-sdk}}"
           JAVA_PATH="${JAVA_HOME:-$(dirname "$(dirname "$(readlink -f "$(which keytool)")")")}"
+          echo "SDK_PATH=${SDK_PATH}"
+          echo "JAVA_PATH=${JAVA_PATH}"
+          ls -la "${SDK_PATH}" || true
+
+          # Accept Android SDK licenses so Gradle can download matching platform/build-tools if needed
+          mkdir -p "${SDK_PATH}/licenses"
+          printf "\n24333f8a63b6825ea9c5514f83c2829b004d1fee\n8933bad161af4178b1185d1a37fbf41ea5269c55\nd56f5187479451eabf01fb78af6dfcb131a6481e\n" > "${SDK_PATH}/licenses/android-sdk-license"
+          printf "\n84831b9409646a918e30573bab4c9c91346d8abd\n" > "${SDK_PATH}/licenses/android-sdk-preview-license"
+
+          # Unpack Godot 4.7.2 Gradle Android build template into res://android/build
+          mkdir -p android/build
+          touch android/.gdignore
+          unzip -qo ~/.local/share/godot/export_templates/4.7.2.stable/android_source.zip -d android/build
+          if [ ! -f android/build/.build_version ]; then
+            echo "4.7.2.stable" > android/build/.build_version
+          fi
+          chmod +x android/build/gradlew || true
+
           for CFG_NAME in editor_settings-4.7.tres editor_settings-4.tres; do
             cat > "$HOME/.config/godot/${CFG_NAME}" <<EOF
           [gd_resource type="EditorSettings" format=3]
@@ -55,7 +83,7 @@ jobs:
           [resource]
           export/android/java_sdk_path = "${JAVA_PATH}"
           export/android/android_sdk_path = "${SDK_PATH}"
-          export/android/debug_keystore = "${KEYSTORE_PATH}"
+          export/android/debug_keystore = "${DEBUG_KS}"
           export/android/debug_keystore_user = "androiddebugkey"
           export/android/debug_keystore_pass = "android"
           EOF
@@ -69,54 +97,54 @@ jobs:
         run: |
           godot --headless --quit-after 10 -s res://tests/run_smoke_tests.gd
 
-      - name: Export DawnPatrol-arm64.apk
+      - name: Export Signed Gradle Release APK
         run: |
           set -e
+          SDK_PATH="${ANDROID_SDK_ROOT:-${ANDROID_HOME:-/usr/lib/android-sdk}}"
+          JAVA_PATH="${JAVA_HOME:-$(dirname "$(dirname "$(readlink -f "$(which keytool)")")")}"
+          export ANDROID_HOME="${SDK_PATH}"
+          export ANDROID_SDK_ROOT="${SDK_PATH}"
+          export JAVA_HOME="${JAVA_PATH}"
+
+          RELEASE_KS="$HOME/.android/release.keystore"
           VERSION_CODE=$((100 + GITHUB_RUN_NUMBER))
           VERSION_NAME="0.7.${GITHUB_RUN_NUMBER}"
+          APK_OUT="build/android/DawnPatrol-v${VERSION_NAME}-arm64.apk"
+
           sed -i "s/^version\/code=.*/version\/code=${VERSION_CODE}/" export_presets.cfg
           sed -i "s/^version\/name=.*/version\/name=\"${VERSION_NAME}\"/" export_presets.cfg
-          echo "Exporting Android versionCode=${VERSION_CODE} versionName=${VERSION_NAME}"
+          sed -i "s|^keystore/release=.*|keystore/release=\"${RELEASE_KS}\"|" export_presets.cfg
+          sed -i 's|^keystore/release_user=.*|keystore/release_user="dawnpatrol"|' export_presets.cfg
+          sed -i 's|^keystore/release_password=.*|keystore/release_password="dawnpatrol2026"|' export_presets.cfg
+
+          echo "Exporting Gradle Release APK: ${APK_OUT} (versionCode=${VERSION_CODE})"
           mkdir -p build/android
-          godot --headless --verbose --export-debug "Android (Pixel)" build/android/DawnPatrol-arm64.apk
+          godot --headless --verbose --export-release "Android (Pixel)" "${APK_OUT}"
 
-          echo "Fixing Godot 4.7.2 duplicate provider authority in AndroidManifest.xml..."
-          command -v python3 >/dev/null 2>&1 || (apt-get update -qq && apt-get install -y -qq --no-install-recommends python3)
-          python3 scripts/tools/fix_apk_manifest.py build/android/DawnPatrol-arm64.apk
+          # Also keep stable DawnPatrol-arm64.apk alias
+          cp "${APK_OUT}" build/android/DawnPatrol-arm64.apk
 
-          SDK_PATH="${ANDROID_SDK_ROOT:-${ANDROID_HOME:-/usr/lib/android-sdk}}"
           BT_DIR="$(ls -d "${SDK_PATH}"/build-tools/* | sort -V | tail -n 1)"
-          echo "Using Android build-tools: ${BT_DIR}"
-
-          "${BT_DIR}/zipalign" -f -p 4 build/android/DawnPatrol-arm64.apk build/android/DawnPatrol-arm64-aligned.apk
-          mv build/android/DawnPatrol-arm64-aligned.apk build/android/DawnPatrol-arm64.apk
-          "${BT_DIR}/zipalign" -c 4 build/android/DawnPatrol-arm64.apk
-
-          "${BT_DIR}/apksigner" sign --verbose \
-            --ks "$HOME/.android/debug.keystore" \
-            --ks-pass pass:android \
-            --ks-key-alias androiddebugkey \
-            --key-pass pass:android \
-            build/android/DawnPatrol-arm64.apk
-
-          "${BT_DIR}/apksigner" verify --verbose build/android/DawnPatrol-arm64.apk
-          "${BT_DIR}/aapt2" dump badging build/android/DawnPatrol-arm64.apk | sed -n '1,20p'
-          "${BT_DIR}/aapt2" dump xmltree build/android/DawnPatrol-arm64.apk --file AndroidManifest.xml | grep -A 4 "E: provider"
-          ls -lh build/android/DawnPatrol-arm64.apk
+          echo "Verifying with Android build-tools: ${BT_DIR}"
+          "${BT_DIR}/apksigner" verify --verbose "${APK_OUT}"
+          "${BT_DIR}/aapt2" dump badging "${APK_OUT}" | sed -n '1,25p'
+          "${BT_DIR}/aapt2" dump xmltree "${APK_OUT}" --file AndroidManifest.xml | grep -E 'debuggable|extractNativeLibs|E: provider|authorities'
+          ls -lh build/android/
 
       - name: Upload APK artifact
         uses: actions/upload-artifact@v4
         with:
           name: DawnPatrol-arm64-apk
-          path: build/android/DawnPatrol-arm64.apk
+          path: build/android/*.apk
           retention-days: 30
 
       - name: Publish 1-tap Pixel Release APK
         uses: softprops/action-gh-release@v2
-        continue-on-error: true
         with:
           tag_name: pixel-latest
           name: Dawn Patrol — Latest Pixel Build
-          body: "Automated ARM64 debug APK for Pixel 10 Pro XL (`com.headabovedigital.dawnpatrol`). Tap `DawnPatrol-arm64.apk` on your Pixel to download and install."
-          files: build/android/DawnPatrol-arm64.apk
+          body: "Automated Gradle-built ARM64 Release APK for Pixel 10 Pro XL (`com.headabovedigital.dawnpatrol`). Tap the versioned `DawnPatrol-v*.apk` on your Pixel to download and install."
+          files: |
+            build/android/DawnPatrol-v*-arm64.apk
+            build/android/DawnPatrol-arm64.apk
           make_latest: true
