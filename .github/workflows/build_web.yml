@@ -1,0 +1,47 @@
+name: Build Dawn Patrol Web (HTML5)
+
+on:
+  push:
+    branches: [ main, master ]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build-web:
+    name: Export WebGL2 HTML5 Bundle
+    runs-on: ubuntu-latest
+    container:
+      image: barichello/godot-ci:4.7.2
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Configure Godot 4.7.2 export templates
+        run: |
+          set -e
+          mkdir -p ~/.local/share/godot/export_templates
+          if [ -d /root/.local/share/godot/export_templates/4.7.2.stable ]; then
+            cp -rn /root/.local/share/godot/export_templates/4.7.2.stable ~/.local/share/godot/export_templates/ || true
+          fi
+          ls -lh ~/.local/share/godot/export_templates/4.7.2.stable/web*
+
+      - name: Import assets headlessly
+        run: |
+          godot --headless --verbose --import || true
+
+      - name: Export Web (WebGL2) Release Build
+        run: |
+          set -e
+          mkdir -p build/web
+          godot --headless --verbose --export-release "Web" build/web/index.html
+          ls -lh build/web/
+
+      - name: Upload Web bundle artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: DawnPatrol-web
+          path: build/web/
+          retention-days: 14
