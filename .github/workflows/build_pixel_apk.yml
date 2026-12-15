@@ -71,9 +71,8 @@ jobs:
           mkdir -p android/build
           touch android/.gdignore
           unzip -qo ~/.local/share/godot/export_templates/4.7.2.stable/android_source.zip -d android/build
-          if [ ! -f android/build/.build_version ]; then
-            echo "4.7.2.stable" > android/build/.build_version
-          fi
+          printf "4.7.2.stable" > android/.build_version
+          printf "4.7.2.stable" > android/build/.build_version
           chmod +x android/build/gradlew || true
 
           for CFG_NAME in editor_settings-4.7.tres editor_settings-4.tres; do
