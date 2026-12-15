@@ -19,7 +19,9 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v4
 
-      - name: Configure Godot templates and Android debug keystore
+      - name: Configure Godot templates and persistent Android debug keystore
+        env:
+          ANDROID_DEBUG_KEYSTORE_B64: ${{ secrets.ANDROID_DEBUG_KEYSTORE_B64 }}
         run: |
           set -e
           mkdir -p ~/.local/share/godot/export_templates
@@ -29,7 +31,10 @@ jobs:
 
           mkdir -p ~/.android ~/.config/godot
           KEYSTORE_PATH="$HOME/.android/debug.keystore"
-          if [ ! -f "$KEYSTORE_PATH" ]; then
+          if [ -n "$ANDROID_DEBUG_KEYSTORE_B64" ]; then
+            echo "$ANDROID_DEBUG_KEYSTORE_B64" | base64 -d > "$KEYSTORE_PATH"
+            echo "Restored persistent debug keystore from repository secret."
+          elif [ ! -f "$KEYSTORE_PATH" ]; then
             keytool -genkey -v \
               -keystore "$KEYSTORE_PATH" \
               -storepass android \
@@ -66,6 +71,11 @@ jobs:
 
       - name: Export DawnPatrol-arm64.apk
         run: |
+          VERSION_CODE=$((100 + GITHUB_RUN_NUMBER))
+          VERSION_NAME="0.7.${GITHUB_RUN_NUMBER}"
+          sed -i "s/^version\/code=.*/version\/code=${VERSION_CODE}/" export_presets.cfg
+          sed -i "s/^version\/name=.*/version\/name=\"${VERSION_NAME}\"/" export_presets.cfg
+          echo "Exporting Android versionCode=${VERSION_CODE} versionName=${VERSION_NAME}"
           mkdir -p build/android
           godot --headless --verbose --export-debug "Android (Pixel)" build/android/DawnPatrol-arm64.apk
           ls -lh build/android/DawnPatrol-arm64.apk
