@@ -4,6 +4,8 @@ extends Node3D
 ## Manages rail spray, splash bursts, compressed-mist Tube Spit Boost, carve wake ribbon,
 ## and optional training beacons for the surfer.
 
+const MAX_WAKE_PTS: int = 32
+
 var _spray_particles: CPUParticles3D
 var _burst_particles: CPUParticles3D
 var _spit_particles: CPUParticles3D
@@ -11,17 +13,24 @@ var _takeoff_beacon: MeshInstance3D
 var _lip_beacon: MeshInstance3D
 var _wake_mesh_instance: MeshInstance3D
 var _wake_mesh: ImmediateMesh
-var _wake_points: Array[Dictionary] = []
+var _wake_pos: PackedVector3Array = PackedVector3Array()
+var _wake_right: PackedVector3Array = PackedVector3Array()
+var _wake_life: PackedFloat32Array = PackedFloat32Array()
+var _wake_count: int = 0
 
 
 func setup() -> void:
+	_wake_pos.resize(MAX_WAKE_PTS)
+	_wake_right.resize(MAX_WAKE_PTS)
+	_wake_life.resize(MAX_WAKE_PTS)
+	_wake_count = 0
 	_build_spray_particles()
 	_build_beacons()
 	_build_wake_ribbon()
 
 
 func clear_wake() -> void:
-	_wake_points.clear()
+	_wake_count = 0
 	if _wake_mesh != null:
 		_wake_mesh.clear_surfaces()
 
@@ -77,33 +86,46 @@ func _update_spray(state_id: int, speed_z: float, s_vel: float, is_fin_drifting:
 func _update_wake_ribbon(delta: float, surfer_pos: Vector3, surfer_basis: Basis, state_id: int, s_vel: float, is_fin_drifting: bool) -> void:
 	if _wake_mesh == null:
 		return
+	if _wake_pos.size() < MAX_WAKE_PTS:
+		_wake_pos.resize(MAX_WAKE_PTS)
+		_wake_right.resize(MAX_WAKE_PTS)
+		_wake_life.resize(MAX_WAKE_PTS)
+
 	if state_id == 3 or state_id == 4:
+		var new_count := mini(_wake_count + 1, MAX_WAKE_PTS)
+		for i in range(new_count - 1, 0, -1):
+			_wake_pos[i] = _wake_pos[i - 1]
+			_wake_right[i] = _wake_right[i - 1]
+			_wake_life[i] = _wake_life[i - 1]
 		var tail_pos := surfer_pos - surfer_basis.z * 0.90 + surfer_basis.y * 0.06
 		var drift_w := 0.20 if is_fin_drifting else 0.0
 		var half_w := clampf(0.24 + absf(s_vel) * 0.56 + drift_w, 0.22, 0.96)
-		_wake_points.push_front({
-			"pos": tail_pos,
-			"right": surfer_basis.x * half_w,
-			"life": 0.95,
-		})
-		if _wake_points.size() > 32:
-			_wake_points.pop_back()
+		_wake_pos[0] = tail_pos
+		_wake_right[0] = surfer_basis.x * half_w
+		_wake_life[0] = 0.95
+		_wake_count = new_count
 
-	for i in range(_wake_points.size() - 1, -1, -1):
-		_wake_points[i]["life"] = float(_wake_points[i]["life"]) - delta * 1.15
-		if float(_wake_points[i]["life"]) <= 0.0:
-			_wake_points.remove_at(i)
+	var alive := 0
+	var decay := delta * 1.15
+	for i in range(_wake_count):
+		var life := _wake_life[i] - decay
+		if life > 0.0:
+			_wake_life[i] = life
+			alive = i + 1
+		else:
+			break
+	_wake_count = alive
 
 	_wake_mesh.clear_surfaces()
-	if _wake_points.size() < 2:
+	if _wake_count < 2:
 		return
 
 	_wake_mesh.surface_begin(Mesh.PRIMITIVE_TRIANGLE_STRIP)
-	for pt in _wake_points:
-		var life: float = clampf(float(pt["life"]), 0.0, 1.0)
+	for i in range(_wake_count):
+		var life := clampf(_wake_life[i], 0.0, 1.0)
 		var c := Color(0.96, 0.99, 1.0, life * 0.64)
-		var p: Vector3 = pt["pos"]
-		var r: Vector3 = pt["right"] * (0.45 + 0.55 * life)
+		var p: Vector3 = _wake_pos[i]
+		var r: Vector3 = _wake_right[i] * (0.45 + 0.55 * life)
 		_wake_mesh.surface_set_color(c)
 		_wake_mesh.surface_add_vertex(p - r)
 		_wake_mesh.surface_set_color(c)

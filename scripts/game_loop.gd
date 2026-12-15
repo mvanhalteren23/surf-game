@@ -3,6 +3,7 @@ extends Node3D
 
 signal spot_changed(spot: SurfSpotConfig)
 signal daily_run_completed(score: int, heat_total: float, spot_id: String, ghost_b64: String)
+signal daily_scorecard_ready(report: Dictionary)
 
 @export var heat_duration_sec: float = 90.0
 
@@ -14,6 +15,7 @@ signal daily_run_completed(score: int, heat_total: float, spot_id: String, ghost
 @onready var hazard_manager: HazardManager = $HazardManager
 @onready var surfer: SurferController = $SurferController
 @onready var ghost_recorder: GhostRecorder = $GhostRecorder
+@onready var multi_ghost: MultiGhostManager = get_node_or_null("MultiGhostManager") as MultiGhostManager
 @onready var social_client: SocialClient = $SocialClient
 @onready var tuner_hud: TunerHUD = $TunerHUD
 
@@ -23,11 +25,25 @@ var active_attempt_source: String = "free"
 var time_remaining: float = 90.0
 var _heat_timer: float = 0.0
 var _best_score: int = 0
+var _heat_start_rank: int = 0
 
 
 func _ready() -> void:
+	if OS.has_feature("web") and sun_light != null:
+		sun_light.directional_shadow_mode = DirectionalLight3D.SHADOW_ORTHOGONAL
+		sun_light.directional_shadow_max_distance = 55.0
 	if tuner_hud != null:
 		tuner_hud.reset_heat_requested.connect(start_new_heat)
+	if social_client != null:
+		if social_client.has_signal("cosmetics_changed"):
+			social_client.cosmetics_changed.connect(_apply_saved_cosmetics)
+		if social_client.has_signal("friend_challenge_loaded"):
+			social_client.friend_challenge_loaded.connect(_on_friend_challenge_loaded)
+		_apply_saved_cosmetics()
+		var web_ch := social_client.check_web_url_challenge()
+		if not web_ch.is_empty() and tuner_hud != null:
+			tuner_hud.show_banner("FRIEND CHALLENGE: BEAT %s'S %d PTS!" % [str(web_ch.get("name", "FRIEND")).to_upper(), int(web_ch.get("score", 0))], Color(0.45, 0.98, 0.82), 3.6)
+
 	apply_surf_spot("DAWN_REEF", false)
 	start_new_heat()
 
@@ -38,6 +54,23 @@ func _physics_process(delta: float) -> void:
 	if _heat_timer >= heat_duration_sec:
 		_finish_heat()
 		start_new_heat()
+
+
+func _apply_saved_cosmetics() -> void:
+	if social_client == null or surfer == null:
+		return
+	surfer.set_outfit_type(social_client.equipped_outfit as SurferRig.OutfitType)
+	surfer.set_board_type(social_client.equipped_board_type as SurferController.BoardType)
+	if surfer.rig != null:
+		surfer.rig.set_board_skin(social_client.equipped_board_skin)
+		surfer.rig.set_crown(social_client.equipped_crown)
+
+
+func _on_friend_challenge_loaded(ch: Dictionary) -> void:
+	if is_daily_challenge_mode:
+		_spawn_rivals_for_heat()
+	if tuner_hud != null and not ch.is_empty():
+		tuner_hud.show_banner("CHALLENGE READY: %s (%d PTS)" % [str(ch.get("name", "FRIEND")).to_upper(), int(ch.get("score", 0))], Color(0.45, 0.98, 0.82), 3.0)
 
 
 func apply_surf_spot(spot_id: String, restart_heat: bool = true) -> void:
@@ -80,6 +113,8 @@ func start_daily_challenge_run(attempt_source: String = "free") -> Dictionary:
 	if wave_surface != null:
 		wave_surface.set_swell_seed(day_seed)
 	apply_surf_spot(day_spot_id, false)
+	var pre_lb := social_client.get_daily_leaderboard()
+	_heat_start_rank = int(pre_lb.get("player_rank", 0))
 	start_new_heat()
 	if tuner_hud != null:
 		tuner_hud.show_banner(
@@ -88,6 +123,13 @@ func start_daily_challenge_run(attempt_source: String = "free") -> Dictionary:
 			3.0
 		)
 	return check
+
+
+func finish_heat_early() -> void:
+	if _heat_timer < 1.0:
+		return
+	_finish_heat()
+	start_new_heat()
 
 
 func start_new_heat() -> void:
@@ -105,6 +147,41 @@ func start_new_heat() -> void:
 			var seed_check := wave_surface.swell_seed if wave_surface != null else -1
 			ghost_recorder.start_playback_from_base64(saved_b64, seed_check)
 		ghost_recorder.start_recording()
+	_spawn_rivals_for_heat()
+
+
+func _spawn_rivals_for_heat() -> void:
+	if multi_ghost == null or social_client == null:
+		return
+	var lb := social_client.get_daily_leaderboard()
+	var entries: Array = lb.get("entries", [])
+	var chosen: Array[Dictionary] = []
+	for e in entries:
+		if bool(e.get("is_friend", false)) and chosen.size() < 2:
+			chosen.append(e)
+	var target := social_client.get_next_rival_target(0)
+	if bool(target.get("has_target", false)):
+		var already := false
+		for c in chosen:
+			if str(c.get("name", "")) == str(target.get("name", "")):
+				already = true
+				break
+		if not already:
+			chosen.append(target)
+	for e in entries:
+		if chosen.size() >= 3:
+			break
+		if bool(e.get("is_player", false)):
+			continue
+		var dup := false
+		for c in chosen:
+			if str(c.get("name", "")) == str(e.get("name", "")):
+				dup = true
+				break
+		if not dup:
+			chosen.append(e)
+	var seed_check := wave_surface.swell_seed if wave_surface != null else -1
+	multi_ghost.spawn_pacer_rivals(chosen, seed_check)
 
 
 func _finish_heat() -> void:
@@ -119,8 +196,32 @@ func _finish_heat() -> void:
 		if tuner_hud != null:
 			tuner_hud.show_banner("HEAT COMPLETE! NEW BEST: %d PTS (%.2f/20)" % [final_score, surfer.heat_total], Color(1.0, 0.85, 0.25), 3.2)
 
-	if is_daily_challenge_mode:
+	var was_daily := is_daily_challenge_mode
+	var summary := {}
+	var lb := {}
+	if was_daily:
 		is_daily_challenge_mode = false
 		if social_client != null:
-			social_client.record_daily_run_score(final_score, surfer.heat_total, b64, active_attempt_source)
+			summary = social_client.record_daily_run_score(final_score, surfer.heat_total, b64, active_attempt_source)
+			lb = social_client.get_daily_leaderboard()
 		daily_run_completed.emit(final_score, surfer.heat_total, current_spot.spot_id, b64)
+	elif social_client != null:
+		summary = social_client.get_daily_challenge_summary()
+		lb = social_client.get_daily_leaderboard()
+
+	var report := {
+		"is_daily": was_daily,
+		"score": final_score,
+		"heat_total": surfer.heat_total,
+		"spot_id": current_spot.spot_id,
+		"spot_name": current_spot.display_name,
+		"best_combo_score": surfer.trick_system.best_combo_score,
+		"best_combo_chain": surfer.trick_system.best_combo_chain,
+		"longest_barrel_sec": surfer.trick_system.longest_barrel_sec,
+		"prev_rank": _heat_start_rank,
+		"rank": int(lb.get("player_rank", 0)),
+		"total_entries": int(lb.get("total_entries", 0)),
+		"next_rival": social_client.get_next_rival_target(final_score) if social_client != null else {},
+		"summary": summary,
+	}
+	daily_scorecard_ready.emit(report)

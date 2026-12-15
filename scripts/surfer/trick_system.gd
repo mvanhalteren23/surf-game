@@ -28,9 +28,12 @@ const CATALOG: Dictionary = {
 	"CHRIST_AIR": {"label": "CHRIST AIR", "category": "SPECIAL", "points": 1150, "commit": 1.15, "maneuver": 1.45, "special_gain": 0.0},
 	"BENIHANA": {"label": "BENIHANA", "category": "SPECIAL", "points": 1050, "commit": 1.05, "maneuver": 1.38, "special_gain": 0.0},
 
-	# Barrel & Entry Milestones
+	# Barrel, Entry & Section Mastery Milestones
 	"CLEAN_TUBE_EXIT": {"label": "CLEAN TUBE EXIT", "category": "BARREL", "points": 750, "commit": 1.05, "maneuver": 0.95, "special_gain": 0.34},
 	"TUBE_SPIT_BOOST": {"label": "TUBE SPIT BOOST", "category": "BARREL", "points": 1100, "commit": 1.28, "maneuver": 1.15, "special_gain": 0.45},
+	"PERFECT_POPUP": {"label": "PERFECT POP-UP", "category": "ENTRY", "points": 340, "commit": 0.48, "maneuver": 0.45, "special_gain": 0.16},
+	"SLAB_TUBE_ENTRY": {"label": "SLAB TUBE ENTRY", "category": "SECTION", "points": 480, "commit": 0.62, "maneuver": 0.65, "special_gain": 0.22},
+	"WEDGE_AIR_LAUNCH": {"label": "WEDGE BOOST", "category": "SECTION", "points": 520, "commit": 0.66, "maneuver": 0.72, "special_gain": 0.24},
 
 	# Lineup Hazard Bonuses
 	"CLOSE_CALL_DODGE": {"label": "CLOSE CALL DODGE", "category": "HAZARD", "points": 280, "commit": 0.35, "maneuver": 0.45, "special_gain": 0.14},
@@ -38,12 +41,18 @@ const CATALOG: Dictionary = {
 }
 
 const SPECIAL_DURATION_SEC: float = 9.0
+const COMBO_WINDOW_SEC: float = 4.5
 
 # Heat & wave scores
 var total_score: int = 0
 var wave_points: int = 0
 var combo_score: int = 0
 var combo_chain: int = 0
+var combo_timer: float = 0.0
+var best_combo_score: int = 0
+var best_combo_chain: int = 0
+var longest_barrel_sec: float = 0.0
+var total_wave_maneuvers: int = 0
 var live_wave_score: float = 0.0
 var heat_total: float = 0.0
 var best_waves: Array[float] = [0.0, 0.0]
@@ -78,6 +87,9 @@ func reset_heat() -> void:
 	total_score = 0
 	wave_points = 0
 	combo_score = 0
+	best_combo_score = 0
+	best_combo_chain = 0
+	longest_barrel_sec = 0.0
 	heat_total = 0.0
 	best_waves = [0.0, 0.0]
 	last_judge_note = ""
@@ -89,6 +101,8 @@ func reset_wave() -> void:
 	wave_points = 0
 	combo_score = 0
 	combo_chain = 0
+	combo_timer = 0.0
+	total_wave_maneuvers = 0
 	live_wave_score = 0.0
 	w_commitment = 0.0
 	w_pocket = 0.0
@@ -187,16 +201,20 @@ func register_maneuver(trick_id: String, power_scale: float = 1.0) -> Dictionary
 	trick_counts[trick_id] = prior + 1
 
 	combo_chain += 1
+	total_wave_maneuvers += 1
+	combo_timer = COMBO_WINDOW_SEC
 	var special_mult := get_score_mult()
 	var chain_mult := minf(4.0, 1.0 + float(combo_chain - 1) * 0.22)
 	var earned_pts := int(roundf(float(spec["points"]) * power_scale * fresh * flow_multiplier * chain_mult * special_mult))
 	wave_points += earned_pts
 	combo_score += earned_pts
 	total_score += earned_pts
+	best_combo_score = maxi(best_combo_score, combo_score)
+	best_combo_chain = maxi(best_combo_chain, combo_chain)
 
 	w_commitment += float(spec["commit"]) * power_scale * fresh
 	w_maneuvers += float(spec["maneuver"]) * power_scale * fresh
-	w_variety = minf(1.4, float(unique_tricks.size()) * 0.34 + minf(float(combo_chain) * 0.08, 0.36))
+	w_variety = minf(1.4, float(unique_tricks.size()) * 0.34 + minf(float(best_combo_chain) * 0.08, 0.36))
 
 	var triggered_special := add_special_charge(float(spec["special_gain"]) * fresh)
 	recompute_live_wave_score()
@@ -210,6 +228,13 @@ func register_maneuver(trick_id: String, power_scale: float = 1.0) -> Dictionary
 	}
 
 
+func extend_combo_link(bonus_sec: float = 1.8) -> void:
+	if combo_chain <= 0:
+		return
+	combo_timer = minf(COMBO_WINDOW_SEC, maxf(combo_timer, bonus_sec))
+	flow_multiplier = minf(3.0, flow_multiplier + 0.04)
+
+
 func update_flow(curl: float, wave_s: float, delta: float, in_barrel: bool) -> bool:
 	w_ride_time += delta
 	is_critical_pocket = (curl >= 0.55 and curl <= 1.18 and wave_s >= 0.26 and wave_s <= 0.78)
@@ -220,14 +245,29 @@ func update_flow(curl: float, wave_s: float, delta: float, in_barrel: bool) -> b
 		flow_multiplier = minf(3.0, flow_multiplier + (0.45 if in_barrel else 0.18) * delta)
 		if in_barrel:
 			w_barrel_time += delta
+			longest_barrel_sec = maxf(longest_barrel_sec, w_barrel_time)
 			var barrel_pts := int(roundf(140.0 * delta * flow_multiplier * get_score_mult()))
 			wave_points += barrel_pts
 			total_score += barrel_pts
+			if combo_chain > 0:
+				combo_score += barrel_pts
+				best_combo_score = maxi(best_combo_score, combo_score)
 			triggered_special = add_special_charge(0.11 * delta)
 		else:
 			triggered_special = add_special_charge(0.025 * delta)
 	elif curl < 0.36 or wave_s < 0.18:
 		flow_multiplier = maxf(1.0, flow_multiplier - 0.55 * delta)
+
+	if combo_chain > 0:
+		if in_barrel:
+			# Deep barrels freeze and sustain combo timing until exit
+			combo_timer = maxf(combo_timer, 2.5)
+		else:
+			combo_timer -= delta
+			if combo_timer <= 0.0:
+				combo_timer = 0.0
+				combo_score = 0
+				combo_chain = 0
 
 	pocket_ratio = clampf(w_pocket_time / maxf(w_ride_time, 0.25), 0.0, 1.0)
 	var sustained_factor := clampf(w_ride_time / 7.0, 0.15, 1.0)
@@ -305,5 +345,5 @@ func _build_judge_note(wiped_out: bool, finish_tag: String) -> String:
 	if pocket_ratio < 0.40:
 		return "Too much time on the flat shoulder"
 	if takeoff_quality != "":
-		return "%s + %d committed maneuvers" % [takeoff_quality, combo_chain]
+		return "%s + %d committed maneuvers" % [takeoff_quality, maxi(combo_chain, total_wave_maneuvers)]
 	return "Clean completion"

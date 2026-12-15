@@ -13,6 +13,7 @@ const MAX_FRAMES: int = 1800
 @export var surfer: SurferController
 @export var wave_surface: WaveSurface
 @export var ghost_color: Color = Color(1.0, 0.85, 0.25, 0.48)
+@export var ghost_label: String = ""
 
 var is_recording: bool = false
 var is_playing: bool = false
@@ -23,6 +24,8 @@ var _rec_frames: Array[Dictionary] = []
 var _play_frames: Array[Dictionary] = []
 var _play_time: float = 0.0
 var _ghost_mesh_root: Node3D
+var _body_mat: StandardMaterial3D
+var _label_3d: Label3D
 
 
 func _ready() -> void:
@@ -31,7 +34,24 @@ func _ready() -> void:
 	if wave_surface == null:
 		wave_surface = get_parent().get_node_or_null("WaveSurface") as WaveSurface
 	_build_ghost_visual()
+	set_ghost_label(ghost_label)
 	_ghost_mesh_root.visible = false
+
+
+func set_ghost_color(col: Color) -> void:
+	ghost_color = col
+	if _body_mat != null:
+		_body_mat.albedo_color = col
+		_body_mat.emission = Color(col.r, col.g, col.b)
+	if _label_3d != null:
+		_label_3d.modulate = Color(col.r, col.g, col.b, 0.95)
+
+
+func set_ghost_label(txt: String) -> void:
+	ghost_label = txt
+	if _label_3d != null:
+		_label_3d.text = txt
+		_label_3d.visible = not txt.is_empty()
 
 
 func _physics_process(delta: float) -> void:
@@ -78,7 +98,8 @@ func start_playback_from_base64(b64_payload: String, expected_seed: int = -1) ->
 
 func stop_playback() -> void:
 	is_playing = false
-	_ghost_mesh_root.visible = false
+	if _ghost_mesh_root != null:
+		_ghost_mesh_root.visible = false
 
 
 func save_local_best(b64_payload: String, path: String = "user://daily_best_ghost.b64") -> void:
@@ -128,7 +149,7 @@ func _step_playback(delta: float) -> void:
 	_ghost_mesh_root.global_basis = Basis(qa.slerp(qb, alpha))
 
 	var in_barrel: bool = int(fa["state"]) == int(SurferController.State.BARREL)
-	var target_sy := 0.70 if in_barrel else 1.0
+	var target_sy := 0.72 if in_barrel else 1.0
 	_ghost_mesh_root.scale.y = lerpf(_ghost_mesh_root.scale.y, target_sy, 0.25)
 
 
@@ -193,29 +214,73 @@ func _decode_frames(compressed: PackedByteArray) -> Dictionary:
 
 
 func _build_ghost_visual() -> void:
-	_ghost_mesh_root = Node3D.new()
+	_ghost_mesh_root = build_stylized_surfer_visual(ghost_color)
 	add_child(_ghost_mesh_root)
+	_body_mat = _ghost_mesh_root.get_meta("ghost_mat") as StandardMaterial3D
+	_label_3d = _ghost_mesh_root.get_meta("label_3d") as Label3D
 
+
+static func build_stylized_surfer_visual(col: Color, label_txt: String = "") -> Node3D:
+	var root_n := Node3D.new()
 	var mat := StandardMaterial3D.new()
-	mat.albedo_color = ghost_color
+	mat.albedo_color = col
 	mat.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
 	mat.emission_enabled = true
-	mat.emission = Color(ghost_color.r, ghost_color.g, ghost_color.b)
-	mat.emission_energy_multiplier = 0.85
+	mat.emission = Color(col.r, col.g, col.b)
+	mat.emission_energy_multiplier = 0.78
 
+	# Tapered translucent surfboard
 	var board := MeshInstance3D.new()
-	var board_mesh := BoxMesh.new()
-	board_mesh.size = Vector3(0.55, 0.08, 2.05)
-	board.mesh = board_mesh
+	var b_prism := PrismMesh.new()
+	b_prism.size = Vector3(0.54, 1.96, 0.06)
+	board.mesh = b_prism
 	board.material_override = mat
-	board.position = Vector3(0.0, 0.05, 0.0)
-	_ghost_mesh_root.add_child(board)
+	board.rotation_degrees = Vector3(-90.0, 0.0, 0.0)
+	board.position = Vector3(0.0, 0.04, 0.0)
+	root_n.add_child(board)
 
-	var body := MeshInstance3D.new()
+	# Crouched athletic surfer silhouette
+	var torso := MeshInstance3D.new()
 	var cap := CapsuleMesh.new()
-	cap.radius = 0.24
-	cap.height = 1.45
-	body.mesh = cap
-	body.material_override = mat
-	body.position = Vector3(0.0, 0.88, 0.0)
-	_ghost_mesh_root.add_child(body)
+	cap.radius = 0.17
+	cap.height = 0.72
+	torso.mesh = cap
+	torso.material_override = mat
+	torso.position = Vector3(0.0, 0.78, -0.04)
+	torso.rotation_degrees = Vector3(16.0, -28.0, 0.0)
+	root_n.add_child(torso)
+
+	var legs := MeshInstance3D.new()
+	var lcap := CapsuleMesh.new()
+	lcap.radius = 0.14
+	lcap.height = 0.56
+	legs.mesh = lcap
+	legs.material_override = mat
+	legs.position = Vector3(0.0, 0.40, 0.06)
+	legs.rotation_degrees = Vector3(-18.0, -28.0, 0.0)
+	root_n.add_child(legs)
+
+	var head := MeshInstance3D.new()
+	var sph := SphereMesh.new()
+	sph.radius = 0.13
+	sph.height = 0.26
+	head.mesh = sph
+	head.material_override = mat
+	head.position = Vector3(0.0, 1.24, -0.10)
+	root_n.add_child(head)
+
+	var lbl := Label3D.new()
+	lbl.text = label_txt
+	lbl.visible = not label_txt.is_empty()
+	lbl.position = Vector3(0.0, 1.72, 0.0)
+	lbl.pixel_size = 0.008
+	lbl.billboard = BaseMaterial3D.BILLBOARD_ENABLED
+	lbl.no_depth_test = true
+	lbl.modulate = Color(col.r, col.g, col.b, 0.96)
+	lbl.outline_modulate = Color(0.04, 0.06, 0.10, 0.92)
+	lbl.outline_size = 6
+	root_n.add_child(lbl)
+
+	root_n.set_meta("ghost_mat", mat)
+	root_n.set_meta("label_3d", lbl)
+	return root_n

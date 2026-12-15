@@ -49,6 +49,7 @@ var _announcer_timer: float = 0.0
 var _duck_amount_db: float = 0.0
 var _prev_state: String = "INTRO_BEACH"
 var _rng := RandomNumberGenerator.new()
+var muted: bool = false
 
 
 func _ready() -> void:
@@ -61,6 +62,7 @@ func _ready() -> void:
 
 	_setup_players()
 	_load_audio_assets()
+	_build_all_fallback_audio()
 	_start_loops()
 
 	if surfer != null:
@@ -69,6 +71,24 @@ func _ready() -> void:
 		surfer.wipeout_occurred.connect(_on_wipeout_occurred)
 		if surfer.has_signal("special_state_changed"):
 			surfer.special_state_changed.connect(_on_special_state_changed)
+		if surfer.touch_controls != null and surfer.touch_controls.has_signal("paddle_stroked"):
+			surfer.touch_controls.paddle_stroked.connect(_on_paddle_stroked)
+
+
+func set_muted(value: bool) -> void:
+	muted = value
+	var master_idx := AudioServer.get_bus_index("Master")
+	if master_idx != -1:
+		AudioServer.set_bus_mute(master_idx, muted)
+
+
+func toggle_mute() -> bool:
+	set_muted(not muted)
+	return muted
+
+
+func play_rival_pass() -> void:
+	_play_oneshot("rival_pass", 0.98, 1.04, 1.0)
 
 
 func _process(delta: float) -> void:
@@ -133,6 +153,8 @@ func _load_audio_assets() -> void:
 		"wipeout_heavy",
 		"special_activate",
 		"paddle_stroke",
+		"combo_chime",
+		"rival_pass",
 	]
 	for key in oneshot_keys:
 		var stream := _try_load_stream(SFX_DIR + key + ".ogg")
@@ -181,6 +203,141 @@ func _try_load_stream(path: String) -> AudioStream:
 	return null
 
 
+func _build_all_fallback_audio() -> void:
+	var is_headless := DisplayServer.get_name() == "headless"
+	var rate := 11025 if is_headless else 22050
+	var loop_scale := 0.35 if is_headless else 1.0
+
+	if ocean_bed_stream == null:
+		ocean_bed_stream = _synth_surf_loop(rate, 1.8 * loop_scale, 72.0, 0.38, 101)
+	if carve_spray_stream == null:
+		carve_spray_stream = _synth_surf_loop(rate, 1.2 * loop_scale, 420.0, 0.28, 203)
+	if barrel_roar_stream == null:
+		barrel_roar_stream = _synth_surf_loop(rate, 1.4 * loop_scale, 118.0, 0.44, 307)
+	if air_wind_stream == null:
+		air_wind_stream = _synth_surf_loop(rate, 1.2 * loop_scale, 260.0, 0.25, 409)
+
+	if not _sfx_streams.has("paddle_stroke"):
+		_sfx_streams["paddle_stroke"] = _synth_splash_sfx(rate, 0.22, 340.0, 140.0, 0.55)
+	if not _sfx_streams.has("lip_launch"):
+		_sfx_streams["lip_launch"] = _synth_sweep_sfx(rate, 0.25, 190.0, 520.0, 0.32, 0.58)
+	if not _sfx_streams.has("land_clean"):
+		_sfx_streams["land_clean"] = _synth_splash_sfx(rate, 0.24, 520.0, 115.0, 0.68)
+	if not _sfx_streams.has("land_sketchy"):
+		_sfx_streams["land_sketchy"] = _synth_splash_sfx(rate, 0.32, 180.0, 68.0, 0.72)
+	if not _sfx_streams.has("lip_snap"):
+		_sfx_streams["lip_snap"] = _synth_sweep_sfx(rate, 0.22, 640.0, 220.0, 0.48, 0.65)
+	if not _sfx_streams.has("barrel_spit"):
+		_sfx_streams["barrel_spit"] = _synth_splash_sfx(rate, 0.40, 280.0, 75.0, 0.85)
+	if not _sfx_streams.has("wipeout_heavy"):
+		_sfx_streams["wipeout_heavy"] = _synth_splash_sfx(rate, 0.52, 220.0, 52.0, 0.90)
+	if not _sfx_streams.has("special_activate"):
+		_sfx_streams["special_activate"] = _synth_chord_sfx(rate, 0.46, [329.63, 415.30, 493.88, 659.25], 0.62)
+	if not _sfx_streams.has("combo_chime"):
+		_sfx_streams["combo_chime"] = _synth_chord_sfx(rate, 0.18, [880.0, 1318.5], 0.48)
+	if not _sfx_streams.has("rival_pass"):
+		_sfx_streams["rival_pass"] = _synth_chord_sfx(rate, 0.30, [587.33, 783.99, 1046.5], 0.56)
+
+
+func _synth_surf_loop(rate: int, duration: float, center_hz: float, amp: float, seed_val: int) -> AudioStreamWAV:
+	var n := maxi(64, int(roundf(duration * float(rate))))
+	var buf := PackedFloat32Array()
+	buf.resize(n)
+	var lp := 0.0
+	var hp := 0.0
+	var prev_x := 0.0
+	var rng := RandomNumberGenerator.new()
+	rng.seed = seed_val
+	var alpha := clampf((center_hz * TAU) / (float(rate) + center_hz * TAU), 0.02, 0.85)
+	for i in range(n):
+		var noise := rng.randf_range(-1.0, 1.0)
+		lp = lp + alpha * (noise - lp)
+		hp = 0.96 * (hp + lp - prev_x)
+		prev_x = lp
+		var phase := float(i) / float(n) * TAU
+		var swell := 0.72 + 0.28 * sin(phase)
+		var base := sin(phase * 2.0) * 0.15
+		buf[i] = clampf((lp * 0.75 + hp * 0.35 + base) * swell * amp, -0.95, 0.95)
+	# Crossfade ends for seamless click-free looping
+	var fade := mini(n / 8, 512)
+	for i in range(fade):
+		var t := float(i) / float(maxi(1, fade))
+		buf[i] = lerpf(buf[n - fade + i], buf[i], t)
+	return _pack_pcm_wav(buf, rate, true)
+
+
+func _synth_splash_sfx(rate: int, duration: float, noise_hz: float, sub_hz: float, amp: float) -> AudioStreamWAV:
+	var n := maxi(32, int(roundf(duration * float(rate))))
+	var buf := PackedFloat32Array()
+	buf.resize(n)
+	var lp := 0.0
+	var rng := RandomNumberGenerator.new()
+	rng.seed = int(noise_hz * 13.0)
+	var alpha := clampf((noise_hz * TAU) / (float(rate) + noise_hz * TAU), 0.04, 0.90)
+	for i in range(n):
+		var t := float(i) / float(rate)
+		var u := float(i) / float(n)
+		var env := minf(1.0, u / 0.08) * exp(-4.8 * u)
+		lp = lp + alpha * (rng.randf_range(-1.0, 1.0) - lp)
+		var sub := sin(TAU * (sub_hz * (1.0 - 0.35 * u)) * t) * 0.45
+		buf[i] = clampf((lp * 0.82 + sub) * env * amp, -0.95, 0.95)
+	return _pack_pcm_wav(buf, rate, false)
+
+
+func _synth_sweep_sfx(rate: int, duration: float, f0: float, f1: float, noise_mix: float, amp: float) -> AudioStreamWAV:
+	var n := maxi(32, int(roundf(duration * float(rate))))
+	var buf := PackedFloat32Array()
+	buf.resize(n)
+	var phase := 0.0
+	var rng := RandomNumberGenerator.new()
+	rng.seed = int(f0 + f1)
+	for i in range(n):
+		var u := float(i) / float(n)
+		var env := minf(1.0, u / 0.06) * exp(-5.0 * u)
+		var freq := lerpf(f0, f1, u)
+		phase += TAU * freq / float(rate)
+		var tone := sin(phase)
+		var nz := rng.randf_range(-1.0, 1.0) * noise_mix
+		buf[i] = clampf((tone * (1.0 - noise_mix * 0.5) + nz) * env * amp, -0.95, 0.95)
+	return _pack_pcm_wav(buf, rate, false)
+
+
+func _synth_chord_sfx(rate: int, duration: float, freqs: Array, amp: float) -> AudioStreamWAV:
+	var n := maxi(32, int(roundf(duration * float(rate))))
+	var buf := PackedFloat32Array()
+	buf.resize(n)
+	var fcount := maxf(1.0, float(freqs.size()))
+	for i in range(n):
+		var t := float(i) / float(rate)
+		var u := float(i) / float(n)
+		var env := minf(1.0, u / 0.05) * exp(-4.2 * u)
+		var s := 0.0
+		for idx in range(freqs.size()):
+			var gate := smoothstep(float(idx) * 0.14, float(idx) * 0.14 + 0.06, u)
+			s += sin(TAU * float(freqs[idx]) * t) * gate
+		buf[i] = clampf((s / fcount) * env * amp * 1.4, -0.95, 0.95)
+	return _pack_pcm_wav(buf, rate, false)
+
+
+func _pack_pcm_wav(samples: PackedFloat32Array, rate: int, loop: bool) -> AudioStreamWAV:
+	var n := samples.size()
+	var bytes := PackedByteArray()
+	bytes.resize(n * 2)
+	for i in range(n):
+		var pcm := clampi(int(roundf(samples[i] * 32767.0)), -32768, 32767)
+		bytes.encode_s16(i * 2, pcm)
+	var wav := AudioStreamWAV.new()
+	wav.format = AudioStreamWAV.FORMAT_16_BITS
+	wav.mix_rate = rate
+	wav.stereo = false
+	wav.data = bytes
+	if loop:
+		wav.loop_mode = AudioStreamWAV.LOOP_FORWARD
+		wav.loop_begin = 0
+		wav.loop_end = n
+	return wav
+
+
 func _start_loops() -> void:
 	_assign_and_play_loop(_ocean_player, ocean_bed_stream)
 	_assign_and_play_loop(_carve_player, carve_spray_stream)
@@ -193,6 +350,11 @@ func _assign_and_play_loop(player: AudioStreamPlayer, stream: AudioStream) -> vo
 		return
 	if stream is AudioStreamOggVorbis:
 		(stream as AudioStreamOggVorbis).loop = true
+	elif stream is AudioStreamWAV:
+		var wav := stream as AudioStreamWAV
+		wav.loop_mode = AudioStreamWAV.LOOP_FORWARD
+		wav.loop_begin = 0
+		wav.loop_end = maxi(1, wav.data.size() / 2)
 	player.stream = stream
 	player.play()
 
@@ -273,11 +435,18 @@ func _play_voice_from_pool(pool: Array, force_interrupt: bool = false) -> void:
 	_announcer_timer = announcer_cooldown_sec
 
 
+func _on_paddle_stroked() -> void:
+	if surfer != null and surfer.state == SurferController.State.PADDLE:
+		_play_oneshot("paddle_stroke", 0.92, 1.08, -2.5)
+
+
 func _on_state_changed(new_state: String) -> void:
 	if new_state == "AIR" and _prev_state != "AIR":
 		_play_oneshot("lip_launch", 0.95, 1.08)
 	elif new_state == "CARVE" and _prev_state == "AIR":
 		_play_oneshot("land_clean", 0.96, 1.05)
+	elif new_state == "CARVE" and _prev_state == "DROP_IN":
+		_play_oneshot("paddle_stroke", 1.05, 1.18, -1.0)
 	_prev_state = new_state
 
 
@@ -301,6 +470,10 @@ func _on_trick_landed(trick_name: String, points: int, _freshness: float) -> voi
 		_play_oneshot("land_clean", 0.96, 1.06)
 		if points >= hype_score_threshold:
 			_play_voice_from_pool(_hype_pools.get("BIG_AIR", []))
+
+	if surfer != null and surfer.trick_system.combo_chain >= 2:
+		var step_pitch := minf(1.45, 0.96 + float(surfer.trick_system.combo_chain - 1) * 0.06)
+		_play_oneshot("combo_chime", step_pitch, step_pitch + 0.02, -3.5)
 
 
 func _on_wipeout_occurred(reason: String) -> void:

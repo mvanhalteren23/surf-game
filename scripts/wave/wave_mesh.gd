@@ -28,12 +28,18 @@ func _ready() -> void:
 	if wave_surface == null:
 		wave_surface = get_parent().get_node_or_null("WaveSurface") as WaveSurface
 
+	if OS.has_feature("web"):
+		face_z_segments = mini(face_z_segments, 88)
+		face_s_segments = mini(face_s_segments, 32)
+		skirt_z_segments = mini(skirt_z_segments, 32)
+		skirt_x_segments = mini(skirt_x_segments, 16)
+
 	_shader_mat = ShaderMaterial.new()
 	_shader_mat.shader = water_shader
 	if foam_lace_texture != null:
-		_shader_mat.set_shader_parameter("foam_lace_tex", foam_lace_texture)
+		_shader_mat.set_shader_parameter(&"foam_lace_tex", foam_lace_texture)
 	if water_normal_texture != null:
-		_shader_mat.set_shader_parameter("water_normal_tex", water_normal_texture)
+		_shader_mat.set_shader_parameter(&"water_normal_tex", water_normal_texture)
 	material_override = _shader_mat
 
 	# Build the static multi-zone ocean mesh ONCE; GPU vertex shader handles all motion & displacement
@@ -55,13 +61,31 @@ func _sync_shader_uniforms() -> void:
 		if follow_target != null
 		else wave_surface.get_break_z()
 	)
-	_shader_mat.set_shader_parameter("u_center_z", center_z)
-	_shader_mat.set_shader_parameter("u_length_behind", length_behind)
-	_shader_mat.set_shader_parameter("u_length_ahead", length_ahead)
+	_shader_mat.set_shader_parameter(&"u_center_z", center_z)
+	_shader_mat.set_shader_parameter(&"u_length_behind", length_behind)
+	_shader_mat.set_shader_parameter(&"u_length_ahead", length_ahead)
 
-	var uniforms := wave_surface.get_shader_uniforms()
-	for k in uniforms.keys():
-		_shader_mat.set_shader_parameter(k, uniforms[k])
+	var t := wave_surface.elapsed_time
+	_shader_mat.set_shader_parameter(&"u_time", t)
+	_shader_mat.set_shader_parameter(&"u_wave_build", wave_surface.wave_build)
+	_shader_mat.set_shader_parameter(&"u_break_z", wave_surface.get_break_z(t))
+	_shader_mat.set_shader_parameter(&"u_base_height", wave_surface.base_height * wave_surface.set_size_multiplier)
+	_shader_mat.set_shader_parameter(&"u_face_width", wave_surface.face_width)
+	_shader_mat.set_shader_parameter(&"u_lip_throw_x", wave_surface.lip_throw_x)
+	_shader_mat.set_shader_parameter(&"u_lip_drop_y", wave_surface.lip_drop_y)
+	_shader_mat.set_shader_parameter(&"u_open_shoulder_len", wave_surface.open_shoulder_length)
+	_shader_mat.set_shader_parameter(&"u_closeout_len", wave_surface.closeout_length)
+	_shader_mat.set_shader_parameter(&"u_section_variation", wave_surface.section_variation)
+	_shader_mat.set_shader_parameter(&"u_wave_complexity", wave_surface.wave_complexity)
+	_shader_mat.set_shader_parameter(&"u_chop_amp", wave_surface.chop_amplitude)
+	_shader_mat.set_shader_parameter(&"u_backwash_amp", wave_surface.backwash_amplitude)
+	_shader_mat.set_shader_parameter(&"u_wind_strength", wave_surface.wind_strength)
+	_shader_mat.set_shader_parameter(&"u_phases", Vector4(
+		wave_surface._phase_a,
+		wave_surface._phase_b,
+		wave_surface._phase_c,
+		wave_surface._phase_d
+	))
 
 
 func apply_spot_palette(spot: SurfSpotConfig) -> void:

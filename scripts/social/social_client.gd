@@ -11,10 +11,18 @@ signal score_submitted(result: Dictionary)
 signal prize_unlocked(prize_id: String, title: String)
 signal crew_loaded(data: Dictionary)
 signal request_failed(endpoint: String, message: String)
+signal friend_challenge_loaded(challenge: Dictionary)
+signal cosmetics_changed
 
 const MAX_ATTEMPTS_PER_DAY: int = 3
 const PROFILE_PATH: String = "user://player_profile.json"
 const DAILY_STATE_PATH: String = "user://daily_challenge_state.json"
+
+const STRANGER_HANDLES: Array[String] = [
+	"Koa_9ft", "MaliaSlabs", "BarrelBandit", "PipeDreamer", "ReefFox",
+	"SnapHook", "TwinFinTom", "SwellChaser", "DawnGremlin", "TubeHound",
+	"CutbackKai", "SlabSurgeon", "KelpKing", "AlohaAir",
+]
 
 const PRIZE_MILESTONES: Array[Dictionary] = [
 	{"id": "tropical_boardshorts", "title": "Tropical Boardshorts", "min_monthly": 3500},
@@ -28,17 +36,24 @@ const PRIZE_MILESTONES: Array[Dictionary] = [
 @export_group("Supabase Backend (Optional — Works Offline Until Configured)")
 @export var supabase_url: String = ""
 @export var supabase_publishable_key: String = ""
-@export var api_base_url: String = "https://dawnpatrol.headabovedigital.com"
+@export var api_base_url: String = "https://dawn-patrol-web.vercel.app"
 @export var player_id: String = ""
 @export var display_name: String = "Surfer"
 
 var active_crew_code: String = ""
 var current_date_key: String = ""
 
-# Persistent Daily Challenge ledger (mirrored to Supabase when configured)
+# Persistent Daily Challenge ledger & cosmetics
 var retry_tokens: int = 2
+var streak_days: int = 0
+var last_streak_date: String = ""
+var equipped_outfit: int = 0
+var equipped_board_type: int = 0
+var equipped_board_skin: String = ""
+var equipped_crown: String = ""
 var daily_records: Dictionary = {} # "YYYY-MM-DD" -> {attempts_used, free_used, ad_used, best_score, best_heat, spot_id}
 var unlocked_prizes: Array[String] = []
+var imported_friend_challenges: Array[Dictionary] = []
 
 
 func _ready() -> void:
@@ -56,6 +71,22 @@ func compute_daily_seed(date_key: String) -> int:
 	var clean := date_key.replace("-", "")
 	var digits := int(clean)
 	return int((digits * 2654435761) & 0x7FFFFFFF)
+
+
+func set_display_name(new_name: String) -> void:
+	var clean := new_name.strip_edges().left(16)
+	display_name = clean if not clean.is_empty() else "Surfer"
+	_save_profile()
+	daily_state_changed.emit(get_daily_challenge_summary())
+
+
+func set_cosmetics(outfit_id: int, board_id: int, skin_id: String, crown_id: String) -> void:
+	equipped_outfit = clampi(outfit_id, 0, 2)
+	equipped_board_type = clampi(board_id, 0, 2)
+	equipped_board_skin = skin_id
+	equipped_crown = crown_id
+	_save_profile()
+	cosmetics_changed.emit()
 
 
 func get_daily_challenge_summary(date_key: String = "") -> Dictionary:
@@ -77,6 +108,8 @@ func get_daily_challenge_summary(date_key: String = "") -> Dictionary:
 		"spot_id": spot.spot_id,
 		"spot_name": spot.display_name,
 		"spot_subtitle": spot.subtitle,
+		"display_name": display_name,
+		"streak_days": streak_days,
 		"max_attempts": MAX_ATTEMPTS_PER_DAY,
 		"attempts_used": used,
 		"attempts_remaining": maxi(0, MAX_ATTEMPTS_PER_DAY - used),
@@ -88,6 +121,10 @@ func get_daily_challenge_summary(date_key: String = "") -> Dictionary:
 		"weekly_median_score": compute_weekly_median(week_key),
 		"monthly_top2_score": compute_monthly_top2(month_key),
 		"unlocked_prizes": unlocked_prizes.duplicate(),
+		"equipped_outfit": equipped_outfit,
+		"equipped_board_type": equipped_board_type,
+		"equipped_board_skin": equipped_board_skin,
+		"equipped_crown": equipped_crown,
 	}
 
 
@@ -160,6 +197,19 @@ func record_daily_run_score(
 		rec["best_heat"] = snappedf(heat_total, 0.01)
 	daily_records[dk] = rec
 
+	var streak_reward := false
+	if score > 0 and last_streak_date != dk:
+		var prev_unix := _date_key_to_unix(dk) - 86400
+		var yesterday_dk := get_utc_date_key(prev_unix)
+		if last_streak_date == yesterday_dk:
+			streak_days += 1
+		else:
+			streak_days = 1
+		last_streak_date = dk
+		if streak_days >= 3 and streak_days % 3 == 0:
+			retry_tokens += 1
+			streak_reward = true
+
 	var month_key := dk.substr(0, 7)
 	var monthly_top2 := compute_monthly_top2(month_key)
 	var newly_unlocked := _evaluate_prize_unlocks(monthly_top2)
@@ -167,6 +217,7 @@ func record_daily_run_score(
 
 	var summary := get_daily_challenge_summary(dk)
 	summary["newly_unlocked"] = newly_unlocked
+	summary["streak_reward_token"] = streak_reward
 	daily_state_changed.emit(summary)
 	score_submitted.emit(summary)
 
@@ -219,23 +270,321 @@ func compute_monthly_top2(month_key: String) -> float:
 
 func _evaluate_prize_unlocks(monthly_top2: float) -> Array[String]:
 	var added: Array[String] = []
+	var cosmetics_updated := false
 	for p in PRIZE_MILESTONES:
 		var pid := str(p["id"])
 		if pid not in unlocked_prizes and monthly_top2 >= float(p["min_monthly"]):
 			unlocked_prizes.append(pid)
 			added.append(pid)
 			prize_unlocked.emit(pid, str(p["title"]))
+			if pid == "gold_crown":
+				equipped_crown = "gold_crown"
+				cosmetics_updated = true
+			elif pid == "silver_crown" and equipped_crown != "gold_crown":
+				equipped_crown = "silver_crown"
+				cosmetics_updated = true
+			elif pid == "bronze_crown" and equipped_crown.is_empty():
+				equipped_crown = "bronze_crown"
+				cosmetics_updated = true
+			elif pid == "sunset_slab_board" and equipped_board_skin.is_empty():
+				equipped_board_skin = "sunset_slab_board"
+				cosmetics_updated = true
+			elif pid == "pro_contest_jersey" and equipped_outfit == 0:
+				equipped_outfit = 2
+				cosmetics_updated = true
+			elif pid == "tropical_boardshorts" and equipped_outfit == 0:
+				equipped_outfit = 1
+				cosmetics_updated = true
+	if cosmetics_updated:
+		_save_profile()
+		cosmetics_changed.emit()
 	return added
 
 
-func _iso_week_key(date_key: String) -> String:
+func get_daily_leaderboard(date_key: String = "") -> Dictionary:
+	var dk := date_key if not date_key.is_empty() else get_utc_date_key()
+	var seed_val := compute_daily_seed(dk)
+	var spot := SurfSpotConfig.get_daily_spot_for_seed(seed_val)
+	var rec := _get_or_init_day_record(dk, spot.spot_id)
+
+	var rng := RandomNumberGenerator.new()
+	rng.seed = int((seed_val ^ 0x4D595DF4) & 0x7FFFFFFF)
+	var entries: Array[Dictionary] = []
+
+	# 14 deterministic seeded daily stranger scores across competitive tiers
+	var tier_floors := [11200, 9600, 8200, 7100, 6200, 5400, 4700, 4050, 3500, 3000, 2600, 2250, 1950, 1650]
+	var used_handles: Array[int] = []
+	for i in range(STRANGER_HANDLES.size()):
+		used_handles.append(i)
+	for i in range(used_handles.size() - 1, 0, -1):
+		var j := rng.randi_range(0, i)
+		var tmp := used_handles[i]
+		used_handles[i] = used_handles[j]
+		used_handles[j] = tmp
+
+	for i in range(STRANGER_HANDLES.size()):
+		var base_sc: int = tier_floors[i]
+		var jitter := rng.randi_range(-180, 420)
+		var sc := maxi(1200, base_sc + jitter)
+		var ht := snappedf(clampf(8.2 + float(sc) / 1120.0, 8.2, 19.2), 0.01)
+		entries.append({
+			"name": STRANGER_HANDLES[used_handles[i]],
+			"score": sc,
+			"heat": ht,
+			"is_friend": false,
+			"is_player": false,
+			"ghost_b64": "",
+		})
+
+	# Merge any imported friend challenge entries for this day (or generic challenges)
+	for fc in imported_friend_challenges:
+		var fc_date := str(fc.get("date", ""))
+		if fc_date.is_empty() or fc_date == dk:
+			var fc_name := str(fc.get("name", "Friend"))
+			var replaced := false
+			for idx in range(entries.size()):
+				if str(entries[idx]["name"]).to_lower() == fc_name.to_lower() and bool(entries[idx]["is_friend"]):
+					entries[idx] = fc.duplicate()
+					entries[idx]["is_friend"] = true
+					entries[idx]["is_player"] = false
+					replaced = true
+					break
+			if not replaced:
+				var fcopy := fc.duplicate()
+				fcopy["is_friend"] = true
+				fcopy["is_player"] = false
+				entries.append(fcopy)
+
+	# Include local player's best score today
+	var my_score := int(rec.get("best_score", 0))
+	var my_heat := float(rec.get("best_heat", 0.0))
+	entries.append({
+		"name": display_name,
+		"score": my_score,
+		"heat": my_heat,
+		"is_friend": false,
+		"is_player": true,
+		"ghost_b64": "",
+	})
+
+	entries.sort_custom(func(a: Dictionary, b: Dictionary) -> bool:
+		var sa := int(a["score"])
+		var sb := int(b["score"])
+		if sa == sb:
+			return bool(a.get("is_player", false)) and not bool(b.get("is_player", false))
+		return sa > sb
+	)
+
+	var player_rank := 0
+	for i in range(entries.size()):
+		entries[i]["rank"] = i + 1
+		if bool(entries[i].get("is_player", false)):
+			player_rank = (i + 1) if my_score > 0 else 0
+
+	return {
+		"date": dk,
+		"spot_id": spot.spot_id,
+		"spot_name": spot.display_name,
+		"entries": entries,
+		"player_rank": player_rank,
+		"total_entries": entries.size(),
+	}
+
+
+func get_next_rival_target(live_score: int, date_key: String = "") -> Dictionary:
+	var lb := get_daily_leaderboard(date_key)
+	var entries: Array = lb.get("entries", [])
+	var next_any := {}
+	var next_friend := {}
+	for i in range(entries.size() - 1, -1, -1):
+		var e: Dictionary = entries[i]
+		if bool(e.get("is_player", false)):
+			continue
+		var sc := int(e.get("score", 0))
+		if sc > live_score:
+			if next_any.is_empty():
+				next_any = e
+			if bool(e.get("is_friend", false)) and next_friend.is_empty():
+				next_friend = e
+	var chosen := next_any
+	if not next_friend.is_empty():
+		if chosen.is_empty() or int(next_friend["score"]) <= int(chosen["score"]) + 1200:
+			chosen = next_friend
+	if chosen.is_empty():
+		return {
+			"has_target": false,
+			"rank": 1,
+			"name": display_name,
+			"score": live_score,
+		}
+	var res := chosen.duplicate()
+	res["has_target"] = true
+	res["delta"] = maxi(1, int(res["score"]) - live_score)
+	return res
+
+
+func build_friend_challenge_url(score: int, heat_total: float = 0.0, ghost_b64: String = "", date_key: String = "") -> String:
+	var token := _encode_challenge_token(score, heat_total, ghost_b64, date_key)
+	return "%s/?c=%s" % [api_base_url.rstrip("/"), token]
+
+
+func build_share_url(score: int, wipeout_reason: String = "") -> String:
+	var date_part := current_date_key if not current_date_key.is_empty() else get_utc_date_key()
+	var base := "%s/d/%s?player=%s&score=%d" % [
+		api_base_url.rstrip("/"),
+		date_part,
+		display_name.uri_encode(),
+		score,
+	]
+	if not active_crew_code.is_empty():
+		base += "&crew=%s" % active_crew_code
+	if not wipeout_reason.is_empty():
+		base += "&wipeout=%s" % wipeout_reason.uri_encode()
+	else:
+		base += "&c=%s" % _encode_challenge_token(score, 0.0, "", date_part)
+	return base
+
+
+func _encode_challenge_token(score: int, heat_total: float, ghost_b64: String, date_key: String) -> String:
+	var dk := date_key if not date_key.is_empty() else (current_date_key if not current_date_key.is_empty() else get_utc_date_key())
+	var seed_val := compute_daily_seed(dk)
+	var spot := SurfSpotConfig.get_daily_spot_for_seed(seed_val)
+	var payload := {
+		"v": 1,
+		"d": dk,
+		"n": display_name,
+		"s": maxi(0, score),
+		"h": snappedf(heat_total, 0.01),
+		"p": spot.spot_id,
+	}
+	if ghost_b64.length() > 0 and ghost_b64.length() <= 1400:
+		payload["g"] = ghost_b64
+	var raw := JSON.stringify(payload).to_utf8_buffer()
+	var gz := raw.compress(FileAccess.COMPRESSION_GZIP)
+	var b64 := Marshalls.raw_to_base64(gz)
+	return b64.replace("+", "-").replace("/", "_").rstrip("=")
+
+
+func import_friend_challenge_from_text(input_text: String) -> Dictionary:
+	var raw_txt := input_text.strip_edges()
+	if raw_txt.is_empty():
+		return {"ok": false, "error": "Paste a challenge link or token first"}
+
+	var token := ""
+	var c_idx := raw_txt.find("c=")
+	if c_idx != -1:
+		var rest := raw_txt.substr(c_idx + 2)
+		var amp := rest.find("&")
+		var sp := rest.find(" ")
+		var cut := rest.length()
+		if amp != -1:
+			cut = mini(cut, amp)
+		if sp != -1:
+			cut = mini(cut, sp)
+		token = rest.substr(0, cut).strip_edges()
+	elif "://" not in raw_txt and " " not in raw_txt and raw_txt.length() >= 12:
+		token = raw_txt
+
+	var entry := {}
+	if not token.is_empty():
+		var std_b64 := token.replace("-", "+").replace("_", "/")
+		while std_b64.length() % 4 != 0:
+			std_b64 += "="
+		var raw_bytes := Marshalls.base64_to_raw(std_b64)
+		if not raw_bytes.is_empty():
+			var dec := raw_bytes.decompress_dynamic(65536, FileAccess.COMPRESSION_GZIP)
+			if not dec.is_empty():
+				var parsed = JSON.parse_string(dec.get_string_from_utf8())
+				if parsed is Dictionary:
+					var d := parsed as Dictionary
+					entry = {
+						"name": str(d.get("n", "Friend")).left(16),
+						"score": maxi(0, int(d.get("s", 0))),
+						"heat": float(d.get("h", 0.0)),
+						"date": str(d.get("d", "")),
+						"spot_id": str(d.get("p", "")),
+						"ghost_b64": str(d.get("g", "")),
+						"is_friend": true,
+					}
+
+	if entry.is_empty() and "score=" in raw_txt:
+		var p_name := _extract_query_param(raw_txt, "player")
+		var p_score := int(_extract_query_param(raw_txt, "score"))
+		if p_score > 0:
+			entry = {
+				"name": (p_name if not p_name.is_empty() else "Friend").left(16),
+				"score": p_score,
+				"heat": snappedf(float(p_score) / 1000.0, 0.01),
+				"date": "",
+				"spot_id": "",
+				"ghost_b64": "",
+				"is_friend": true,
+			}
+
+	if entry.is_empty() or int(entry.get("score", 0)) <= 0:
+		return {"ok": false, "error": "Invalid challenge link or score"}
+
+	var clean_name := str(entry["name"]).to_lower()
+	var clean_date := str(entry["date"])
+	var updated := false
+	for i in range(imported_friend_challenges.size()):
+		var cur := imported_friend_challenges[i]
+		if str(cur.get("name", "")).to_lower() == clean_name and str(cur.get("date", "")) == clean_date:
+			imported_friend_challenges[i] = entry
+			updated = true
+			break
+	if not updated:
+		imported_friend_challenges.push_front(entry)
+		while imported_friend_challenges.size() > 12:
+			imported_friend_challenges.pop_back()
+
+	_save_daily_state()
+	friend_challenge_loaded.emit(entry)
+	daily_state_changed.emit(get_daily_challenge_summary())
+	return {"ok": true, "challenge": entry}
+
+
+func check_web_url_challenge() -> Dictionary:
+	if not OS.has_feature("web"):
+		return {}
+	var href := str(JavaScriptBridge.eval("window.location.href", true))
+	if "c=" in href or "score=" in href:
+		var res := import_friend_challenge_from_text(href)
+		if bool(res.get("ok", false)):
+			return res.get("challenge", {})
+	return {}
+
+
+func _extract_query_param(url_str: String, key: String) -> String:
+	var needle := key + "="
+	var idx := url_str.find(needle)
+	if idx == -1:
+		return ""
+	var rest := url_str.substr(idx + needle.length())
+	var amp := rest.find("&")
+	if amp != -1:
+		rest = rest.substr(0, amp)
+	return rest.uri_decode().strip_edges()
+
+
+func _date_key_to_unix(date_key: String) -> int:
 	var parts := date_key.split("-")
 	if parts.size() != 3:
+		return 0
+	return Time.get_unix_time_from_datetime_dict({
+		"year": int(parts[0]),
+		"month": int(parts[1]),
+		"day": int(parts[2]),
+		"hour": 12,
+		"minute": 0,
+		"second": 0,
+	})
+
+
+func _iso_week_key(date_key: String) -> String:
+	var unix := _date_key_to_unix(date_key)
+	if unix == 0:
 		return date_key
-	var y := int(parts[0])
-	var m := int(parts[1])
-	var d := int(parts[2])
-	var unix := Time.get_unix_time_from_datetime_dict({"year": y, "month": m, "day": d, "hour": 12, "minute": 0, "second": 0})
 	var dt := Time.get_datetime_dict_from_unix_time(unix)
 	# Godot weekday: 0=Sunday..6=Saturday -> shift so Monday is start of week
 	var wday := int(dt["weekday"])
@@ -267,6 +616,10 @@ func _load_or_create_profile() -> void:
 			player_id = str(parsed.get("player_id", ""))
 			display_name = str(parsed.get("display_name", "Surfer"))
 			active_crew_code = str(parsed.get("crew_code", ""))
+			equipped_outfit = clampi(int(parsed.get("equipped_outfit", 0)), 0, 2)
+			equipped_board_type = clampi(int(parsed.get("equipped_board_type", 0)), 0, 2)
+			equipped_board_skin = str(parsed.get("equipped_board_skin", ""))
+			equipped_crown = str(parsed.get("equipped_crown", ""))
 	if player_id.is_empty():
 		var rng := RandomNumberGenerator.new()
 		rng.randomize()
@@ -281,6 +634,10 @@ func _save_profile() -> void:
 			"player_id": player_id,
 			"display_name": display_name,
 			"crew_code": active_crew_code,
+			"equipped_outfit": equipped_outfit,
+			"equipped_board_type": equipped_board_type,
+			"equipped_board_skin": equipped_board_skin,
+			"equipped_crown": equipped_crown,
 		}))
 
 
@@ -290,6 +647,8 @@ func _load_daily_state() -> void:
 	var parsed = JSON.parse_string(FileAccess.get_file_as_string(DAILY_STATE_PATH))
 	if parsed is Dictionary:
 		retry_tokens = maxi(0, int(parsed.get("retry_tokens", 2)))
+		streak_days = maxi(0, int(parsed.get("streak_days", 0)))
+		last_streak_date = str(parsed.get("last_streak_date", ""))
 		var recs = parsed.get("daily_records", {})
 		if recs is Dictionary:
 			daily_records = recs
@@ -298,6 +657,12 @@ func _load_daily_state() -> void:
 		if prizes is Array:
 			for p in prizes:
 				unlocked_prizes.append(str(p))
+		var friends = parsed.get("imported_friend_challenges", [])
+		imported_friend_challenges.clear()
+		if friends is Array:
+			for fc in friends:
+				if fc is Dictionary:
+					imported_friend_challenges.append(fc)
 
 
 func _save_daily_state() -> void:
@@ -305,8 +670,11 @@ func _save_daily_state() -> void:
 	if f != null:
 		f.store_string(JSON.stringify({
 			"retry_tokens": retry_tokens,
+			"streak_days": streak_days,
+			"last_streak_date": last_streak_date,
 			"daily_records": daily_records,
 			"unlocked_prizes": unlocked_prizes,
+			"imported_friend_challenges": imported_friend_challenges,
 		}))
 
 
@@ -365,21 +733,6 @@ func join_or_fetch_crew(code: String) -> void:
 		else:
 			request_failed.emit("/api/crews/" + clean, str(data.get("error", "Crew not found")))
 	)
-
-
-func build_share_url(score: int, wipeout_reason: String = "") -> String:
-	var date_part := current_date_key if not current_date_key.is_empty() else get_utc_date_key()
-	var base := "%s/d/%s?player=%s&score=%d" % [
-		api_base_url.rstrip("/"),
-		date_part,
-		display_name.uri_encode(),
-		score,
-	]
-	if not active_crew_code.is_empty():
-		base += "&crew=%s" % active_crew_code
-	if not wipeout_reason.is_empty():
-		base += "&wipeout=%s" % wipeout_reason.uri_encode()
-	return base
 
 
 func _send_supabase_edge(method: int, path: String, payload: Dictionary, cb: Callable) -> void:

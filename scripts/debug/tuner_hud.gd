@@ -7,10 +7,14 @@ signal reset_heat_requested
 @export var wave_surface: WaveSurface
 
 var _game_loop: GameLoop
+var _social_client: SocialClient
+var _audio_controller: AudioController
+var _multi_ghost: MultiGhostManager
 var _heat_label: Label
 var _timer_label: Label
 var _waves_label: Label
 var _pocket_label: Label
+var _rival_label: Label
 var _special_bar: ProgressBar
 var _special_label: Label
 var _telemetry_label: Label
@@ -19,12 +23,19 @@ var _prompt_label: Label
 var _gauge_label: Label
 var _gauge_bar: ProgressBar
 var _stand_up_btn: Button
+var _skip_intro_btn: Button
 var _special_btn: Button
 var _guides_btn: Button
+var _mute_btn: Button
+var _ghosts_btn: Button
 var _combo_pill: PanelContainer
 var _combo_label: Label
+var _combo_timer_bar: ProgressBar
 var _mist_edges: Array[ColorRect] = []
 var _banner_timer: float = 0.0
+var _last_chase_target_name: String = ""
+var _last_chase_target_score: int = 0
+var _passed_all_announced: bool = false
 
 var _tuner_panel: PanelContainer
 var _tune_btn: Button
@@ -37,6 +48,9 @@ func _ready() -> void:
 		surfer = get_parent().get_node_or_null("SurferController") as SurferController
 	if wave_surface == null:
 		wave_surface = get_parent().get_node_or_null("WaveSurface") as WaveSurface
+	_social_client = get_parent().get_node_or_null("SocialClient") as SocialClient
+	_audio_controller = get_parent().get_node_or_null("AudioController") as AudioController
+	_multi_ghost = get_parent().get_node_or_null("MultiGhostManager") as MultiGhostManager
 
 	_build_ui()
 	_connect_signals()
@@ -76,10 +90,44 @@ func _process(delta: float) -> void:
 			surfer.upcoming_section_name,
 			set_tag,
 		]
+		_update_rival_chase()
 		_update_special_ui()
 		_update_phase_gauge()
 		_update_action_buttons()
 		_update_combo_and_mist_fx()
+
+
+func _update_rival_chase() -> void:
+	if _rival_label == null or _social_client == null or surfer == null:
+		return
+	var sc := surfer.total_score
+	if sc == 0:
+		_passed_all_announced = false
+	if _last_chase_target_score > 0 and sc > _last_chase_target_score:
+		show_banner("PASSED %s ON DAILY LADDER!" % _last_chase_target_name.to_upper(), Color(0.42, 1.0, 0.78), 2.2)
+		if _audio_controller != null:
+			_audio_controller.play_rival_pass()
+		_last_chase_target_score = 0
+
+	var target := _social_client.get_next_rival_target(sc)
+	if bool(target.get("has_target", false)):
+		var r_name := str(target.get("name", "Rival"))
+		var r_score := int(target.get("score", 0))
+		var r_rank := int(target.get("rank", 1))
+		var delta_pts := maxi(0, int(target.get("delta", r_score - sc)))
+		var prefix := "FRIEND" if bool(target.get("is_friend", false)) else "#%d" % r_rank
+		_rival_label.text = "CHASING %s %s: %d (+%d)" % [prefix, r_name, r_score, delta_pts]
+		_rival_label.add_theme_color_override("font_color", Color(0.45, 0.98, 0.80) if bool(target.get("is_friend", false)) else Color(1.0, 0.86, 0.45))
+		_last_chase_target_name = r_name
+		_last_chase_target_score = r_score
+		_passed_all_announced = false
+	else:
+		_rival_label.text = "#1 DAILY LEADER! (%d PTS)" % sc
+		_rival_label.add_theme_color_override("font_color", Color(1.0, 0.88, 0.25))
+		if sc > 0 and not _passed_all_announced:
+			_passed_all_announced = true
+			if _audio_controller != null:
+				_audio_controller.play_rival_pass()
 
 
 func _update_combo_and_mist_fx() -> void:
@@ -93,6 +141,8 @@ func _update_combo_and_mist_fx() -> void:
 		if show_combo:
 			_combo_label.text = "%dx COMBO  •  %d PTS" % [chain, cscore]
 			_combo_pill.modulate = Color(1.0, 0.88, 0.30) if surfer.special_active else Color(0.55, 0.96, 0.94)
+			if _combo_timer_bar != null:
+				_combo_timer_bar.value = clampf((surfer.trick_system.combo_timer / TrickSystem.COMBO_WINDOW_SEC) * 100.0, 0.0, 100.0)
 
 	var b_depth := clampf(surfer.barrel_depth, 0.0, 1.0)
 	var spit_t := clampf(surfer.tube_spit_boost_timer / 1.4, 0.0, 1.0)
@@ -111,6 +161,10 @@ func _update_special_ui() -> void:
 		_special_label.text = "SPECIAL ACTIVE! (CHRIST AIR / BENIHANA)"
 		_special_label.add_theme_color_override("font_color", Color(1.0, 0.86, 0.25))
 		_special_bar.modulate = Color(1.0, 0.84, 0.22)
+	elif surfer.special_meter >= 0.99:
+		_special_label.text = "SPECIAL READY! TAP ⚡ OR DOUBLE-TAP RIGHT"
+		_special_label.add_theme_color_override("font_color", Color(1.0, 0.90, 0.32))
+		_special_bar.modulate = Color(1.0, 0.88, 0.28)
 	else:
 		_special_label.text = "SPECIAL METER: %d%%" % int(roundf(surfer.special_meter * 100.0))
 		_special_label.add_theme_color_override("font_color", Color(0.75, 0.90, 0.98))
@@ -122,12 +176,20 @@ func _update_action_buttons() -> void:
 		var show_btn := surfer.state == SurferController.State.DROP_IN
 		_stand_up_btn.visible = show_btn
 		if show_btn:
-			var in_sweet := surfer.drop_progress >= surfer.drop_sweet_min and surfer.drop_progress <= surfer.drop_sweet_max
+			var in_sweet := surfer.drop_progress >= 0.42 and surfer.drop_progress <= 0.86
 			_stand_up_btn.modulate = Color(0.42, 0.98, 0.72) if in_sweet else Color(0.92, 0.90, 0.82)
 
+	if _skip_intro_btn != null and surfer != null:
+		_skip_intro_btn.visible = surfer.state == SurferController.State.INTRO_BEACH and surfer._intro_timer > 0.35
+
 	if _special_btn != null and surfer != null:
-		var show_spec := surfer.special_active and surfer.state == SurferController.State.AIR
-		_special_btn.visible = show_spec
+		var can_activate := (not surfer.special_active and surfer.special_meter >= 0.99 and surfer.state in [SurferController.State.CARVE, SurferController.State.BARREL, SurferController.State.AIR])
+		var can_sig_air := (surfer.special_active and surfer.state == SurferController.State.AIR)
+		_special_btn.visible = can_activate or can_sig_air
+		if can_sig_air:
+			_special_btn.text = "⚡ SIGNATURE AIR!"
+		elif can_activate:
+			_special_btn.text = "⚡ ACTIVATE SPECIAL!"
 
 
 func _update_phase_gauge() -> void:
@@ -146,7 +208,7 @@ func _update_phase_gauge() -> void:
 				]
 				_gauge_bar.value = surfer.paddle_stamina * 100.0
 		SurferController.State.DROP_IN:
-			_gauge_label.text = "DROP BALANCE: %.0f%%" % [(1.0 - absf(surfer.drop_balance)) * 100.0]
+			_gauge_label.text = "DROP BALANCE: %.0f%%" % [clampf((1.0 - absf(surfer.drop_balance)) * 100.0, 0.0, 100.0)]
 			_gauge_bar.value = surfer.drop_progress * 100.0
 		SurferController.State.CARVE:
 			if surfer.rail_catch_risk > 0.15:
@@ -163,7 +225,7 @@ func _update_phase_gauge() -> void:
 			_gauge_label.text = "AIR HEIGHT: %.1f FT (8 FT MAX) — ALIGN LANDING" % air_ft
 			_gauge_bar.value = clampf((air_ft / 8.0) * 100.0, 0.0, 100.0)
 		_:
-			_gauge_label.text = "WIPEOUT — SPECIAL METER RESET"
+			_gauge_label.text = "WIPEOUT — TAP RIGHT OR ↻ WAVE TO RETRY"
 			_gauge_bar.value = 0.0
 
 
@@ -202,7 +264,7 @@ func _on_trick_landed(trick_name: String, points: int, freshness: float) -> void
 	var stale := " (REPEAT)" if freshness < 0.55 else ""
 	var pts_txt := ("  +%d" % points) if points > 0 else ""
 	var col := Color(0.95, 0.78, 0.35) if "SKETCHY" in trick_name else Color(0.88, 0.98, 0.92)
-	if "CHRIST" in trick_name or "BENIHANA" in trick_name or "SPIT" in trick_name:
+	if "CHRIST" in trick_name or "BENIHANA" in trick_name or "SPIT" in trick_name or "PERFECT" in trick_name or "WEDGE" in trick_name or "SLAB" in trick_name:
 		col = Color(1.0, 0.86, 0.28)
 	show_banner("%s%s%s" % [trick_name, pts_txt, stale], col, 1.7)
 
@@ -300,7 +362,8 @@ func _build_ui() -> void:
 	left_box.add_child(top_row)
 
 	_waves_label = _make_label("TOP 2: 0.00 + 0.00  |  LIVE: 0.0  |  FLOW: 1.0x", 15, Color(0.98, 0.90, 0.55))
-	_pocket_label = _make_label("POSITION: LINEUP", 15, Color(0.78, 0.84, 0.90))
+	_pocket_label = _make_label("POSITION: LINEUP", 14, Color(0.78, 0.84, 0.90))
+	_rival_label = _make_label("CHASING DAILY LADDER...", 14, Color(1.0, 0.86, 0.45))
 	_special_label = _make_label("SPECIAL METER: 0%", 13, Color(0.75, 0.90, 0.98))
 	_special_bar = ProgressBar.new()
 	_special_bar.min_value = 0.0
@@ -310,12 +373,11 @@ func _build_ui() -> void:
 	_special_bar.custom_minimum_size = Vector2(260, 10)
 	_special_bar.mouse_filter = Control.MOUSE_FILTER_IGNORE
 
-	_telemetry_label = _make_label("INTRO_BEACH | 7.2 m/s", 12, Color(0.72, 0.78, 0.84))
 	left_box.add_child(_waves_label)
 	left_box.add_child(_pocket_label)
+	left_box.add_child(_rival_label)
 	left_box.add_child(_special_label)
 	left_box.add_child(_special_bar)
-	left_box.add_child(_telemetry_label)
 
 	_banner_label = _make_label("", 24, Color.WHITE)
 	_banner_label.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
@@ -324,27 +386,43 @@ func _build_ui() -> void:
 	_banner_label.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	root.add_child(_banner_label)
 
-	# Expressive Combo Chain Pill (THPS/KSPS style live combo readout)
+	# Expressive Combo Chain Pill (THPS/KSPS style live combo readout + timer bar)
 	_combo_pill = PanelContainer.new()
 	_combo_pill.visible = false
 	_combo_pill.set_anchors_preset(Control.PRESET_CENTER_TOP)
-	_combo_pill.offset_left = -145
-	_combo_pill.offset_right = 145
-	_combo_pill.offset_top = ins.y + 44.0
-	_combo_pill.offset_bottom = ins.y + 78.0
+	_combo_pill.offset_left = -155
+	_combo_pill.offset_right = 155
+	_combo_pill.offset_top = ins.y + 42.0
+	_combo_pill.offset_bottom = ins.y + 86.0
 	_combo_pill.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	var cp_bg := StyleBoxFlat.new()
-	cp_bg.bg_color = Color(0.06, 0.10, 0.16, 0.82)
+	cp_bg.bg_color = Color(0.06, 0.10, 0.16, 0.84)
 	cp_bg.corner_radius_top_left = 14
 	cp_bg.corner_radius_top_right = 14
 	cp_bg.corner_radius_bottom_left = 14
 	cp_bg.corner_radius_bottom_right = 14
 	cp_bg.content_margin_left = 14
 	cp_bg.content_margin_right = 14
+	cp_bg.content_margin_top = 4
+	cp_bg.content_margin_bottom = 5
 	_combo_pill.add_theme_stylebox_override("panel", cp_bg)
+
+	var cp_vb := VBoxContainer.new()
+	cp_vb.add_theme_constant_override("separation", 3)
+	cp_vb.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	_combo_label = _make_label("1x COMBO • 0 PTS", 15, Color.WHITE)
 	_combo_label.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
-	_combo_pill.add_child(_combo_label)
+	cp_vb.add_child(_combo_label)
+
+	_combo_timer_bar = ProgressBar.new()
+	_combo_timer_bar.min_value = 0.0
+	_combo_timer_bar.max_value = 100.0
+	_combo_timer_bar.value = 100.0
+	_combo_timer_bar.show_percentage = false
+	_combo_timer_bar.custom_minimum_size = Vector2(240, 6)
+	_combo_timer_bar.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	cp_vb.add_child(_combo_timer_bar)
+	_combo_pill.add_child(cp_vb)
 	root.add_child(_combo_pill)
 
 	_stand_up_btn = Button.new()
@@ -362,16 +440,32 @@ func _build_ui() -> void:
 	)
 	root.add_child(_stand_up_btn)
 
+	_skip_intro_btn = Button.new()
+	_skip_intro_btn.text = "SKIP INTRO ▶"
+	_skip_intro_btn.visible = false
+	_skip_intro_btn.set_anchors_preset(Control.PRESET_CENTER_RIGHT)
+	_skip_intro_btn.offset_left = -(ins.z + 216.0)
+	_skip_intro_btn.offset_right = -(ins.z + 12.0)
+	_skip_intro_btn.offset_top = 20
+	_skip_intro_btn.offset_bottom = 96
+	_skip_intro_btn.modulate = Color(0.68, 0.96, 1.0)
+	_skip_intro_btn.add_theme_font_size_override("font_size", 20)
+	_skip_intro_btn.pressed.connect(func() -> void:
+		if surfer != null:
+			surfer.skip_intro()
+	)
+	root.add_child(_skip_intro_btn)
+
 	_special_btn = Button.new()
-	_special_btn.text = "SPECIAL!"
+	_special_btn.text = "⚡ SPECIAL!"
 	_special_btn.visible = false
 	_special_btn.modulate = Color(1.0, 0.86, 0.28)
 	_special_btn.set_anchors_preset(Control.PRESET_CENTER_RIGHT)
-	_special_btn.offset_left = -(ins.z + 206.0)
+	_special_btn.offset_left = -(ins.z + 224.0)
 	_special_btn.offset_right = -(ins.z + 12.0)
 	_special_btn.offset_top = -90
 	_special_btn.offset_bottom = -10
-	_special_btn.add_theme_font_size_override("font_size", 22)
+	_special_btn.add_theme_font_size_override("font_size", 18)
 	_special_btn.pressed.connect(func() -> void:
 		if surfer != null:
 			surfer.trigger_special_action()
@@ -407,26 +501,47 @@ func _build_ui() -> void:
 
 	var btn_row := HBoxContainer.new()
 	btn_row.set_anchors_preset(Control.PRESET_TOP_RIGHT)
-	btn_row.offset_left = -(ins.z + 226.0)
+	btn_row.offset_left = -(ins.z + 340.0)
 	btn_row.offset_right = -ins.z
 	btn_row.offset_top = ins.y + 4.0
 	btn_row.offset_bottom = ins.y + 52.0
-	btn_row.add_theme_constant_override("separation", 10)
+	btn_row.add_theme_constant_override("separation", 8)
 	root.add_child(btn_row)
+
+	var wave_retry_btn := Button.new()
+	wave_retry_btn.text = "↻ WAVE"
+	wave_retry_btn.custom_minimum_size = Vector2(82, 46)
+	wave_retry_btn.add_theme_font_size_override("font_size", 14)
+	wave_retry_btn.pressed.connect(func() -> void:
+		if surfer != null:
+			surfer.quick_restart_wave()
+	)
+	btn_row.add_child(wave_retry_btn)
 
 	var reset_btn := Button.new()
 	reset_btn.text = "NEW HEAT"
-	reset_btn.custom_minimum_size = Vector2(115, 46)
-	reset_btn.add_theme_font_size_override("font_size", 15)
+	reset_btn.custom_minimum_size = Vector2(96, 46)
+	reset_btn.add_theme_font_size_override("font_size", 14)
 	reset_btn.pressed.connect(func() -> void:
 		reset_heat_requested.emit()
 	)
 	btn_row.add_child(reset_btn)
 
+	_mute_btn = Button.new()
+	_mute_btn.text = "🔊"
+	_mute_btn.custom_minimum_size = Vector2(46, 46)
+	_mute_btn.add_theme_font_size_override("font_size", 16)
+	_mute_btn.pressed.connect(func() -> void:
+		if _audio_controller != null:
+			var is_m := _audio_controller.toggle_mute()
+			_mute_btn.text = "🔇" if is_m else "🔊"
+	)
+	btn_row.add_child(_mute_btn)
+
 	_tune_btn = Button.new()
 	_tune_btn.text = "TUNE"
-	_tune_btn.custom_minimum_size = Vector2(95, 46)
-	_tune_btn.add_theme_font_size_override("font_size", 15)
+	_tune_btn.custom_minimum_size = Vector2(78, 46)
+	_tune_btn.add_theme_font_size_override("font_size", 14)
 	_tune_btn.pressed.connect(func() -> void:
 		_tuner_panel.visible = not _tuner_panel.visible
 		if _tuner_panel.visible:
@@ -468,6 +583,10 @@ func _build_ui() -> void:
 	vbox.add_theme_constant_override("separation", 8)
 	scroll.add_child(vbox)
 
+	_telemetry_label = _make_label("INTRO_BEACH | 7.2 m/s", 12, Color(0.72, 0.84, 0.92))
+	_telemetry_label.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	vbox.add_child(_telemetry_label)
+
 	# Switchable Surfer Outfits
 	vbox.add_child(_make_label("SURFER OUTFIT", 14, Color(0.85, 0.96, 0.82)))
 	var outfit_row := HBoxContainer.new()
@@ -483,6 +602,8 @@ func _build_ui() -> void:
 		ob.pressed.connect(func() -> void:
 			if surfer != null:
 				surfer.set_outfit_type(entry[1])
+				if _social_client != null:
+					_social_client.set_cosmetics(int(entry[1]), int(surfer.board_type), _social_client.equipped_board_skin, _social_client.equipped_crown)
 				show_banner("OUTFIT: %s" % surfer.get_outfit_name(), Color(0.82, 0.96, 0.92), 1.6)
 		)
 		outfit_row.add_child(ob)
@@ -503,6 +624,8 @@ func _build_ui() -> void:
 		b.pressed.connect(func() -> void:
 			if surfer != null:
 				surfer.set_board_type(entry[1])
+				if _social_client != null:
+					_social_client.set_cosmetics(_social_client.equipped_outfit, int(entry[1]), _social_client.equipped_board_skin, _social_client.equipped_crown)
 				show_banner("BOARD: %s" % SurferController.BoardType.keys()[entry[1]], Color(0.82, 0.94, 0.98), 1.6)
 		)
 		board_row.add_child(b)
@@ -531,6 +654,15 @@ func _build_ui() -> void:
 			_guides_btn.text = "TRAINING GUIDES: ON" if surfer.show_training_guides else "TRAINING GUIDES: OFF (PURE SIM)"
 	)
 	vbox.add_child(_guides_btn)
+
+	_ghosts_btn = Button.new()
+	_ghosts_btn.text = "RIVAL GHOSTS: ON"
+	_ghosts_btn.pressed.connect(func() -> void:
+		if _multi_ghost != null:
+			_multi_ghost.set_ghosts_enabled(not _multi_ghost.ghosts_enabled)
+			_ghosts_btn.text = "RIVAL GHOSTS: ON" if _multi_ghost.ghosts_enabled else "RIVAL GHOSTS: OFF"
+	)
+	vbox.add_child(_ghosts_btn)
 
 	var hazards_btn := Button.new()
 	hazards_btn.text = "LINEUP HAZARDS: ON"

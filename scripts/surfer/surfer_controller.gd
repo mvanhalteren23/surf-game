@@ -190,6 +190,14 @@ var _apex_slowmo_used: bool = false
 var _air_trick_lockout_timer: float = 0.0
 var _launch_buffer_timer: float = 0.0
 var _face_trick_cooldown: float = 0.0
+var _lip_coyote_timer: float = 0.0
+var _active_face_trick: String = ""
+var _face_trick_timer: float = 0.0
+var _face_trick_duration: float = 0.42
+var _landing_compression: float = 0.0
+var _slab_bonus_cooldown: float = 0.0
+var _wedge_bonus_cooldown: float = 0.0
+var _launched_from_wedge: bool = false
 var _pending_tricks: Array[String] = []
 
 # Wipeout kinematics
@@ -209,6 +217,7 @@ func _ready() -> void:
 		touch_controls.paddle_stroked.connect(_on_paddle_stroke)
 		touch_controls.special_triggered.connect(_on_special_triggered)
 		touch_controls.intro_skip_requested.connect(skip_intro)
+		touch_controls.right_tapped.connect(_on_right_tapped)
 
 	rig = SurferRig.new()
 	rig.name = "SurferRig"
@@ -254,6 +263,18 @@ func _physics_process(delta: float) -> void:
 		_launch_buffer_timer = maxf(0.0, _launch_buffer_timer - delta)
 	if _face_trick_cooldown > 0.0:
 		_face_trick_cooldown = maxf(0.0, _face_trick_cooldown - delta)
+	if _lip_coyote_timer > 0.0:
+		_lip_coyote_timer = maxf(0.0, _lip_coyote_timer - delta)
+	if _face_trick_timer > 0.0:
+		_face_trick_timer = maxf(0.0, _face_trick_timer - delta)
+		if _face_trick_timer <= 0.0:
+			_active_face_trick = ""
+	if _landing_compression > 0.0:
+		_landing_compression = maxf(0.0, _landing_compression - delta * 2.8)
+	if _slab_bonus_cooldown > 0.0:
+		_slab_bonus_cooldown = maxf(0.0, _slab_bonus_cooldown - delta)
+	if _wedge_bonus_cooldown > 0.0:
+		_wedge_bonus_cooldown = maxf(0.0, _wedge_bonus_cooldown - delta)
 
 	var special_ended := trick_system.tick_special(delta)
 	if special_ended:
@@ -276,6 +297,7 @@ func _physics_process(delta: float) -> void:
 			_step_wipeout(delta)
 
 	var holding_paddle := touch_controls.is_stalling if touch_controls else false
+	var face_t := (1.0 - _face_trick_timer / maxf(0.1, _face_trick_duration)) if _face_trick_timer > 0.0 else 0.0
 	rig.update_rig_pose(
 		int(state),
 		_com_pos,
@@ -284,7 +306,12 @@ func _physics_process(delta: float) -> void:
 		holding_paddle,
 		paddle_stamina,
 		_claim_timer > 0.0,
-		_active_air_trick if _active_grab_timer > 0.0 else ""
+		_active_air_trick if _active_grab_timer > 0.0 else "",
+		delta,
+		drop_progress,
+		_active_face_trick,
+		face_t,
+		_landing_compression
 	)
 	vfx.update_fx(
 		delta,
@@ -376,6 +403,16 @@ func trigger_special_action() -> void:
 	_on_special_triggered()
 
 
+func quick_restart_wave() -> void:
+	if state == State.INTRO_BEACH:
+		skip_intro()
+		return
+	Engine.time_scale = 1.0
+	_slowmo_timer = 0.0
+	_wipeout_timer = 0.0
+	_enter_paddle(respawn_paddle_lead_z)
+
+
 func award_hazard_bonus(bonus_id: String, display_label: String, _base_points: int, _special_gain: float) -> void:
 	var res := trick_system.register_maneuver(bonus_id, 1.0)
 	res["label"] = display_label
@@ -416,6 +453,11 @@ func _reset_visual_parts() -> void:
 	_com_vel = Vector2.ZERO
 	_com_crouch = 0.16
 	_rail_roll_rad = 0.0
+	_lip_coyote_timer = 0.0
+	_active_face_trick = ""
+	_face_trick_timer = 0.0
+	_landing_compression = 0.0
+	_launched_from_wedge = false
 	if rig != null:
 		rig.reset_pose()
 
@@ -570,6 +612,8 @@ func _step_paddle(delta: float) -> void:
 		var drain_scale := 0.20 if pre_rel_z > 22.0 else 1.0
 		paddle_stamina = maxf(0.50 if pre_rel_z > 22.0 else 0.0, paddle_stamina - stamina_drain_hold * drain_scale * delta)
 		_paddle_rock_phase += delta * 13.5
+		if _time_since_stroke >= 0.48:
+			_on_paddle_stroke()
 	else:
 		speed_z = lerpf(speed_z, target_paddle, paddle_drag * delta)
 		paddle_stamina = minf(1.0, paddle_stamina + stamina_regen_rate * delta)
@@ -650,8 +694,8 @@ func _step_drop_in(delta: float) -> void:
 	wave_z += speed_z * delta
 	wave_s = clampf(wave_s - (0.28 + steepness * 0.22) * delta, 0.22, 0.80)
 
-	var wobble := sin(wave_surface.elapsed_time * 9.0) * (0.42 + trick_system.takeoff_commitment * 0.48) / _board_barrel_stability
-	drop_balance += (wobble + steer.x * 2.2) * delta
+	var wobble := sin(wave_surface.elapsed_time * 8.2) * (0.30 + trick_system.takeoff_commitment * 0.34) / _board_barrel_stability
+	drop_balance = drop_balance * clampf(1.0 - 0.85 * delta, 0.0, 1.0) + (wobble + steer.x * 2.2) * delta
 	_update_com_spring(Vector2(steer.x * 0.5, drop_balance), 0.72, delta)
 
 	sample = wave_surface.sample(wave_z, wave_s)
@@ -659,32 +703,35 @@ func _step_drop_in(delta: float) -> void:
 	if rig.visual_root != null:
 		rig.visual_root.rotation_degrees.z = clampf(drop_balance * 28.0, -32.0, 32.0)
 
-	if absf(drop_balance) >= 1.0:
+	if absf(drop_balance) >= 1.15:
 		_enter_wipeout("LOST_DROP_BALANCE")
 		return
 	if drop_progress >= 0.96:
-		_enter_wipeout("PEARLED_DROP")
+		if absf(drop_balance) >= 0.88:
+			_enter_wipeout("PEARLED_DROP")
+		else:
+			_execute_popup()
 		return
 
-	if drop_progress >= drop_sweet_min and drop_progress <= drop_sweet_max:
-		prompt_updated.emit("DROP IN — STAND UP NOW!", Color(0.40, 0.98, 0.68))
+	if drop_progress >= 0.42 and drop_progress <= 0.86:
+		prompt_updated.emit("DROP IN — TAP RIGHT OR SWIPE UP TO POP UP!", Color(0.40, 0.98, 0.68))
 
 
 func _execute_popup() -> void:
 	trick_system.w_stood_up = true
 	var bal_err := absf(drop_balance)
-	var in_sweet := drop_progress >= drop_sweet_min and drop_progress <= drop_sweet_max
+	var in_sweet := drop_progress >= 0.42 and drop_progress <= 0.86
 
-	if in_sweet and bal_err < 0.42:
+	if in_sweet and bal_err < 0.46:
 		trick_system.w_commitment += 1.55 * trick_system.takeoff_commitment
 		trick_system.takeoff_quality = "Critical late drop" if trick_system.takeoff_commitment >= 0.78 else "Clean entry"
 		trick_system.flow_multiplier = 1.4
 		speed_z = minf(max_speed_z + _board_speed_bonus, base_speed_z + 4.2 + _board_speed_bonus)
 		_vibrate(46)
 		vfx.emit_burst(20)
-		var tag := "LOCKED IN — CRITICAL PEAK" if trick_system.takeoff_commitment >= 0.78 else "LOCKED IN — CLEAN DROP"
-		trick_landed.emit(tag, 250, 1.0)
-	elif drop_progress >= 0.34 and drop_progress <= 0.90:
+		var res := trick_system.register_maneuver("PERFECT_POPUP", 1.2 if trick_system.takeoff_commitment >= 0.78 else 1.0)
+		_emit_trick_feedback(res)
+	elif drop_progress >= 0.30 and drop_progress <= 0.94:
 		trick_system.w_commitment += 0.85 * trick_system.takeoff_commitment
 		trick_system.takeoff_quality = "Steady drop-in"
 		trick_system.flow_multiplier = 1.15
@@ -826,14 +873,36 @@ func _step_carve(delta: float) -> void:
 	tube_spit_charge = maxf(0.0, tube_spit_charge - delta * 0.9)
 	_rail_roll_rad = lerpf(_rail_roll_rad, clampf(-_com_pos.y * 0.58, -0.62, 0.62), clampf(9.0 * delta, 0.0, 1.0))
 	_align_to_surface(sample, s_vel + (0.28 * signf(steer.y) if is_fin_drifting else 0.0), _rail_roll_rad)
+	if rig != null and rig.visual_root != null:
+		if _face_trick_timer > 0.0:
+			var ft := 1.0 - (_face_trick_timer / maxf(0.1, _face_trick_duration))
+			var env := sin(clampf(ft, 0.0, 1.0) * PI)
+			match _active_face_trick:
+				"ROUNDHOUSE_CUTBACK", "POWER_CUTBACK":
+					rig.visual_root.rotation_degrees = Vector3(-10.0 * env, 72.0 * env, -22.0 * env)
+				"LAYBACK_SNAP":
+					rig.visual_root.rotation_degrees = Vector3(14.0 * env, -42.0 * env, -34.0 * env)
+				"VERTICAL_SNAP":
+					rig.visual_root.rotation_degrees = Vector3(-18.0 * env, -68.0 * env, 24.0 * env)
+				"LIP_FLOATER":
+					rig.visual_root.rotation_degrees = Vector3(6.0 * env, 26.0 * env, -16.0 * env)
+				"REVERT":
+					rig.visual_root.rotation_degrees = Vector3(0.0, clampf(ft, 0.0, 1.0) * 360.0, 0.0)
+				_:
+					rig.visual_root.rotation_degrees = Vector3.ZERO
+		else:
+			rig.visual_root.rotation_degrees = Vector3.ZERO
 
-	lip_launch_ready = (
-		wave_s >= lip_window_min_s
+	var raw_lip_ready: bool = (
+		wave_s >= 0.68
 		and wave_s < lip_blowout_s
-		and s_vel >= 0.10
+		and s_vel >= 0.05
 		and speed_z >= min_air_speed_z
-		and sample["curl_amount"] >= 0.36
+		and float(sample["curl_amount"]) >= 0.34
 	)
+	if raw_lip_ready:
+		_lip_coyote_timer = 0.14
+	lip_launch_ready = raw_lip_ready or (_lip_coyote_timer > 0.0 and wave_s >= 0.62 and speed_z >= min_air_speed_z)
 
 	if lip_launch_ready and _launch_buffer_timer > 0.0:
 		_launch_buffer_timer = 0.0
@@ -844,12 +913,22 @@ func _step_carve(delta: float) -> void:
 		_enter_wipeout("WHITEWATER_CRUSH")
 		return
 	elif wave_s >= lip_blowout_s:
-		_enter_wipeout("BLOWN_OVER_LIP")
+		if speed_z >= min_air_speed_z and s_vel >= 0.08:
+			_launch_air(sample)
+		else:
+			_enter_wipeout("BLOWN_OVER_LIP")
 		return
 	elif sample["is_barrel_zone"]:
 		barrel_balance = 0.0
 		_barrel_stall_timer = 0.0
 		tube_spit_charge = 0.0
+		_active_face_trick = ""
+		_face_trick_timer = 0.0
+		var sec_now := wave_surface.get_section_profile(wave_z)
+		if int(sec_now.get("type", 0)) == WaveSurface.SectionType.HOLLOW_SLAB and _slab_bonus_cooldown <= 0.0:
+			_slab_bonus_cooldown = 3.5
+			var slab_res := trick_system.register_maneuver("SLAB_TUBE_ENTRY", 1.0)
+			_emit_trick_feedback(slab_res)
 		_set_state(State.BARREL)
 		prompt_updated.emit("LOCKED IN THE TUBE — HOLD DEEP TO CHARGE SPIT BOOST!", Color(0.45, 0.96, 0.94))
 	elif on_flat_shoulder:
@@ -883,6 +962,9 @@ func _process_timing_pump(steer_y: float, steepness: float, delta: float) -> voi
 			speed_z = minf(max_speed_z + _board_speed_bonus, speed_z + pump_speed_boost * effective_steep * trick_system.get_carve_drive_mult())
 			_com_crouch = 0.84
 			_vibrate(12)
+			if trick_system.combo_chain > 0:
+				trick_system.extend_combo_link(1.8)
+				score_updated.emit(trick_system.total_score, trick_system.combo_score)
 		_time_since_last_pump = 0.0
 		_pump_armed_zone = 0
 
@@ -974,19 +1056,26 @@ func _step_barrel(delta: float) -> void:
 
 func _launch_air(sample: Dictionary) -> void:
 	lip_launch_ready = false
+	_lip_coyote_timer = 0.0
 	is_fin_drifting = false
 	_apex_slowmo_used = false
 	_air_trick_lockout_timer = 0.05
+	_active_face_trick = ""
+	_face_trick_timer = 0.0
 	_air_pos = sample["position"] + sample["normal"] * 0.34
 	_air_launch_lip_y = wave_surface.get_point(wave_z, 0.78).y
 	current_air_height_above_lip = 0.0
+
+	var sec_profile := wave_surface.get_section_profile(wave_z)
+	var is_wedge := int(sec_profile.get("type", 0)) == WaveSurface.SectionType.AIR_WEDGE
+	var wedge_mult := 1.08 if is_wedge else 1.0
 
 	# Grounded realistic air height: analytically capped at max_air_height_above_lip_m (8.0 ft = 2.44 m)
 	var timing_acc := 1.0 - clampf(absf(wave_s - 0.78) / 0.12, 0.0, 1.0)
 	var speed_factor := clampf((speed_z - min_air_speed_z) / 9.0, 0.15, 1.0)
 	var charge_factor := 0.55 + bottom_turn_charge * 0.45
 	var desired_apex_m := clampf(
-		(0.95 + speed_factor * 1.15) * charge_factor * _board_air_boost * lerpf(0.82, 1.12, timing_acc),
+		(0.95 + speed_factor * 1.15) * charge_factor * _board_air_boost * lerpf(0.82, 1.12, timing_acc) * wedge_mult,
 		0.80,
 		max_air_height_above_lip_m
 	)
@@ -1000,11 +1089,17 @@ func _launch_air(sample: Dictionary) -> void:
 	_active_grab_timer = 0.0
 	_active_air_trick = ""
 	_pending_tricks.clear()
+	_launched_from_wedge = is_wedge and _wedge_bonus_cooldown <= 0.0
+	if _launched_from_wedge:
+		_wedge_bonus_cooldown = 3.5
 	bottom_turn_charge = 0.0
 	_vibrate(30)
 	vfx.emit_burst(18)
 	_set_state(State.AIR)
-	prompt_updated.emit("AIRBORNE — SWIPE FOR GRABS / SPINS & LAND CLEAN", Color(0.98, 0.92, 0.68))
+	prompt_updated.emit(
+		"AIR WEDGE LAUNCH! SWIPE GRABS OR SPINS!" if is_wedge else "AIRBORNE — SWIPE FOR GRABS / SPINS & LAND CLEAN",
+		Color(0.98, 0.92, 0.68)
+	)
 
 
 func _step_air(delta: float) -> void:
@@ -1087,6 +1182,7 @@ func _resolve_air_landing(land_s: float) -> void:
 	wave_s = clampf(land_s, min_landing_face_s, 0.72)
 	s_vel = -0.35
 	_com_crouch = 0.90
+	_landing_compression = 1.0
 	if rig.visual_root != null:
 		rig.visual_root.rotation = Vector3.ZERO
 	vfx.emit_burst(24)
@@ -1115,18 +1211,29 @@ func _resolve_air_landing(land_s: float) -> void:
 				total_pts += int(rev["points"])
 				labels.append("REVERT")
 				triggered_special = triggered_special or bool(rev["triggered_special"])
+			if _launched_from_wedge:
+				var wd := trick_system.register_maneuver("WEDGE_AIR_LAUNCH", 1.0)
+				total_pts += int(wd["points"])
+				labels.append("WEDGE BOOST")
+				triggered_special = triggered_special or bool(wd["triggered_special"])
 			trick_system.w_completion = minf(1.4, trick_system.w_completion + 0.35)
 			trick_landed.emit(" + ".join(labels), total_pts, last_fresh)
 			if triggered_special:
 				special_state_changed.emit(trick_system.special_meter, trick_system.special_active)
 		else:
 			var res := trick_system.register_maneuver("STRAIGHT_AIR", 1.0)
+			if _launched_from_wedge:
+				var wd2 := trick_system.register_maneuver("WEDGE_AIR_LAUNCH", 1.0)
+				res["points"] = int(res["points"]) + int(wd2["points"])
+				res["label"] = "WEDGE BOOST"
+				res["triggered_special"] = bool(res["triggered_special"]) or bool(wd2["triggered_special"])
 			_emit_trick_feedback(res)
 	else:
 		speed_z = maxf(min_speed_z, _air_vel.z * 0.62)
 		_vibrate(18)
 		trick_landed.emit("SKETCHY LANDING", 90, 0.30)
 
+	_launched_from_wedge = false
 	score_updated.emit(trick_system.total_score, trick_system.combo_score)
 	special_state_changed.emit(trick_system.special_meter, trick_system.special_active)
 	_set_state(State.CARVE)
@@ -1153,10 +1260,13 @@ func _finalize_wave_score(wiped_out: bool, finish_tag: String = "") -> void:
 
 
 func _update_flow_and_judging(sample: Dictionary, delta: float, in_barrel: bool) -> void:
+	var prev_combo := trick_system.combo_score
 	var triggered := trick_system.update_flow(float(sample["curl_amount"]), wave_s, delta, in_barrel)
 	if triggered:
 		special_state_changed.emit(trick_system.special_meter, true)
 		_vibrate(45)
+	if prev_combo > 0 and trick_system.combo_score == 0:
+		score_updated.emit(trick_system.total_score, 0)
 	flow_updated.emit(trick_system.flow_multiplier, trick_system.is_critical_pocket)
 
 
@@ -1206,6 +1316,13 @@ func _on_paddle_stroke() -> void:
 		_vibrate(14)
 
 
+func _on_right_tapped() -> void:
+	if state == State.DROP_IN:
+		_execute_popup()
+	elif state == State.WIPEOUT and _wipeout_timer < 1.25:
+		quick_restart_wave()
+
+
 func _on_swipe_up() -> void:
 	if state == State.DROP_IN:
 		_execute_popup()
@@ -1214,8 +1331,8 @@ func _on_swipe_up() -> void:
 			var sample := wave_surface.sample(wave_z, wave_s)
 			_launch_air(sample)
 		else:
-			# 0.18s mobile swipe buffer while climbing into the lip window
-			_launch_buffer_timer = 0.18
+			# 0.26s forgiving mobile swipe buffer while climbing into the lip window
+			_launch_buffer_timer = 0.26
 
 
 func _on_swipe_down() -> void:
@@ -1277,7 +1394,7 @@ func _on_trick_swiped(_dir: Vector2, trick_name: String) -> void:
 	elif state == State.CARVE and wave_s >= 0.36 and _face_trick_cooldown <= 0.0:
 		# Face & Lip tricks directly on the wave face and lip
 		var move_id := ""
-		if wave_s >= 0.70 and trick_name in ["TAIL_GRAB", "INDY_GRAB", "METHOD_AIR"]:
+		if wave_s >= 0.68 and trick_name in ["TAIL_GRAB", "INDY_GRAB", "METHOD_AIR"]:
 			move_id = "LIP_FLOATER"
 		elif trick_name == "SPIN_360":
 			move_id = "VERTICAL_SNAP" if wave_s >= 0.56 else "POWER_CUTBACK"
@@ -1291,15 +1408,23 @@ func _on_trick_swiped(_dir: Vector2, trick_name: String) -> void:
 		if move_id == "":
 			return
 
-		_face_trick_cooldown = 0.45
-		s_vel = -0.62 if move_id != "LIP_FLOATER" else -0.25
+		_face_trick_cooldown = 0.42
+		_active_face_trick = move_id
+		_face_trick_duration = 0.46 if move_id == "LIP_FLOATER" else 0.40
+		_face_trick_timer = _face_trick_duration
+		if move_id == "LIP_FLOATER":
+			wave_s = clampf(maxf(wave_s, 0.74), 0.12, 0.80)
+			s_vel = -0.18
+			speed_z = minf(max_speed_z + _board_speed_bonus + 1.5, speed_z + 2.6)
+		else:
+			s_vel = -0.64
 		var drift_bonus := 1.15 if is_fin_drifting else 1.0
 		var pocket_bonus := 1.20 if trick_system.is_critical_pocket else 0.85
 		var fish_bonus := 1.18 if (board_type == BoardType.TWIN_FISH and "CUTBACK" in move_id) else 1.0
 		var power := (0.72 + bottom_turn_charge * 0.75) * drift_bonus * pocket_bonus * fish_bonus
 		bottom_turn_charge = 0.0
 		_vibrate(28)
-		vfx.emit_burst(20)
+		vfx.emit_burst(22)
 		var res := trick_system.register_maneuver(move_id, power)
 		_emit_trick_feedback(res)
 

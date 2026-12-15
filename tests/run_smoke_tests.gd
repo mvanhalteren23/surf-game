@@ -25,6 +25,7 @@ func _process(_delta: float) -> bool:
 	_test_trick_system_and_special_meter()
 	_test_daily_challenge_rules_and_monthly_top2()
 	_test_main_scene_spots_hazards_and_air_cap()
+	_test_new_features_and_regressions()
 
 	if _failures.is_empty():
 		print("=== ALL TESTS PASSED ===")
@@ -261,4 +262,71 @@ func _test_main_scene_spots_hazards_and_air_cap() -> void:
 	_assert(surfer.state == SurferController.State.AIR and surfer._pending_tricks.is_empty(),
 		"Swipe-up lip launch enters AIR without double-firing TAIL_GRAB")
 
+	# Verify procedural audio synth & mute toggle inside main scene
+	var audio := inst.get_node_or_null("AudioController") as AudioController
+	_assert(audio != null and audio._sfx_streams.size() >= 10 and audio.ocean_bed_stream != null and audio.barrel_roar_stream != null,
+		"Procedural audio synthesizer provides loops and %d SFX streams with zero audio files on disk" % (audio._sfx_streams.size() if audio else 0))
+	if audio != null:
+		audio.toggle_mute()
+		_assert(audio.muted, "AudioController toggle_mute works")
+		audio.set_muted(false)
+
+	# Verify SurferRig crown, board skin, and procedural bone non-drift
+	if surfer.rig != null:
+		surfer.rig.set_board_skin("sunset_slab_board")
+		surfer.rig.set_crown("gold_crown")
+		_assert(surfer.rig.board_skin_id == "sunset_slab_board" and surfer.rig._crown_node != null and surfer.rig._crown_node.visible,
+			"SurferRig applies Sunset Gold board skin and shows 3D Swell Crown")
+		if surfer.rig._custom_skeleton != null:
+			for _f in range(60):
+				surfer.rig.update_rig_pose(3, Vector2(0.1, 0.4), 0.35, false, false, 1.0, false, "", dt, 1.0, "", 0.0, 0.0)
+			var rot_snap: PackedVector3Array = []
+			for b in surfer.rig._custom_skeleton.get_bone_count():
+				rot_snap.append(surfer.rig._custom_skeleton.get_bone_pose_rotation(b).get_euler())
+			for _f in range(120):
+				surfer.rig.update_rig_pose(3, Vector2(0.1, 0.4), 0.35, false, false, 1.0, false, "", dt, 1.0, "", 0.0, 0.0)
+			var max_d := 0.0
+			for b in surfer.rig._custom_skeleton.get_bone_count():
+				max_d = maxf(max_d, rot_snap[b].distance_to(surfer.rig._custom_skeleton.get_bone_pose_rotation(b).get_euler()))
+			_assert(max_d < 0.06, "Procedural Mixamo bone poses do not drift across 120 physics frames (max_d=%.4f)" % max_d)
+
 	inst.free()
+
+
+func _test_new_features_and_regressions() -> void:
+	# Combo decay, pump extension, and barrel freeze
+	var ts := TrickSystem.new()
+	ts.reset_heat()
+	ts.w_stood_up = true
+	ts.register_maneuver("ROUNDHOUSE_CUTBACK", 1.0)
+	ts.update_flow(0.8, 0.45, 2.0, true)
+	_assert(ts.combo_chain == 1 and ts.combo_timer >= 2.0, "Deep barrel freezes & sustains combo decay window")
+	ts.update_flow(0.6, 0.50, 2.0, false)
+	ts.extend_combo_link(1.8)
+	_assert(ts.combo_chain == 1 and ts.combo_timer >= 1.7, "Pump extend_combo_link keeps combo chain alive")
+	ts.update_flow(0.5, 0.45, 5.0, false)
+	_assert(ts.combo_chain == 0 and ts.combo_score == 0, "Combo streak expires cleanly after inactivity timeout")
+
+	# Daily global leaderboard sorting & compact friend challenge URL roundtrip
+	var sc := SocialClient.new()
+	sc.daily_records.clear()
+	sc.imported_friend_challenges.clear()
+	sc.display_name = "Matti"
+	var day := "2026-12-15"
+	var url := sc.build_friend_challenge_url(6420, 16.4, "", day)
+	_assert("?c=" in url, "Compact friend challenge URL generated (%d chars)" % url.length())
+
+	var imported := sc.import_friend_challenge_from_text("Beat my score! " + url)
+	_assert(bool(imported.get("ok", false)) and int(imported.get("challenge", {}).get("score", 0)) == 6420,
+		"Friend challenge URL imports score & rival cleanly (%d pts)" % int(imported.get("challenge", {}).get("score", 0)))
+
+	var lb := sc.get_daily_leaderboard(day)
+	var entries: Array = lb.get("entries", [])
+	var sorted_ok := entries.size() >= 15
+	for i in range(entries.size() - 1):
+		if int(entries[i]["score"]) < int(entries[i + 1]["score"]):
+			sorted_ok = false
+			break
+	_assert(sorted_ok, "Daily global + friend leaderboard sorted descending (%d entries)" % entries.size())
+	sc.free()
+

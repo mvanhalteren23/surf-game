@@ -7,9 +7,12 @@ signal swipe_down_triggered
 signal paddle_stroked
 signal special_triggered
 signal intro_skip_requested
+signal right_tapped
 
 @export var stick_radius: float = 110.0
-@export var swipe_threshold: float = 48.0
+@export var deadzone_ratio: float = 0.08
+@export var swipe_threshold: float = 42.0
+@export var stall_hold_delay: float = 0.12
 @export var double_tap_window_sec: float = 0.28
 @export var show_debug_stick: bool = true
 
@@ -22,8 +25,17 @@ var _left_current: Vector2 = Vector2.ZERO
 
 var _right_touch_id: int = -1
 var _right_origin: Vector2 = Vector2.ZERO
+var _right_current: Vector2 = Vector2.ZERO
 var _right_swiped: bool = false
+var _right_hold_time: float = 0.0
 var _last_right_tap_msec: int = 0
+var _was_space_pressed: bool = false
+
+var _tap_ripple_pos: Vector2 = Vector2.ZERO
+var _tap_ripple_timer: float = 0.0
+var _swipe_trail_from: Vector2 = Vector2.ZERO
+var _swipe_trail_to: Vector2 = Vector2.ZERO
+var _swipe_trail_timer: float = 0.0
 
 
 func _ready() -> void:
@@ -46,9 +58,13 @@ func _unhandled_input(event: InputEvent) -> void:
 			elif touch.position.x >= half_w and _right_touch_id == -1:
 				_right_touch_id = touch.index
 				_right_origin = touch.position
+				_right_current = touch.position
 				_right_swiped = false
-				is_stalling = true
+				_right_hold_time = 0.0
+				_tap_ripple_pos = touch.position
+				_tap_ripple_timer = 0.34
 				paddle_stroked.emit()
+				queue_redraw()
 
 				var now_msec := Time.get_ticks_msec()
 				if _last_right_tap_msec > 0 and float(now_msec - _last_right_tap_msec) / 1000.0 <= double_tap_window_sec:
@@ -63,27 +79,55 @@ func _unhandled_input(event: InputEvent) -> void:
 				steer_input = Vector2.ZERO
 				queue_redraw()
 			elif touch.index == _right_touch_id:
+				if not _right_swiped and _right_hold_time < 0.28:
+					right_tapped.emit()
 				_right_touch_id = -1
 				is_stalling = false
 				_right_swiped = false
+				_right_hold_time = 0.0
+				queue_redraw()
 
 	elif event is InputEventScreenDrag:
 		var drag := event as InputEventScreenDrag
 		if drag.index == _left_touch_id:
 			_left_current = drag.position
 			var delta := _left_current - _left_origin
+			# Floating origin gently follows extreme drags without lagging behind quick counter-steers
+			if delta.length() > stick_radius * 1.15:
+				_left_origin = _left_current - delta.normalized() * (stick_radius * 1.08)
+				delta = _left_current - _left_origin
 			var clamped := delta.limit_length(stick_radius)
-			steer_input = Vector2(clamped.x / stick_radius, -clamped.y / stick_radius)
+			var norm_len := clamped.length() / stick_radius
+			if norm_len <= deadzone_ratio:
+				steer_input = Vector2.ZERO
+			else:
+				var scaled := (norm_len - deadzone_ratio) / maxf(0.01, 1.0 - deadzone_ratio)
+				var dir := clamped.normalized()
+				steer_input = Vector2(dir.x * scaled, -dir.y * scaled)
 			queue_redraw()
-		elif drag.index == _right_touch_id and not _right_swiped:
-			var swipe := drag.position - _right_origin
-			if swipe.length() >= swipe_threshold:
-				_right_swiped = true
-				is_stalling = false
-				_emit_swipe(swipe.normalized())
+		elif drag.index == _right_touch_id:
+			_right_current = drag.position
+			if not _right_swiped:
+				var swipe := drag.position - _right_origin
+				if swipe.length() >= swipe_threshold:
+					_right_swiped = true
+					is_stalling = false
+					_swipe_trail_from = _right_origin
+					_swipe_trail_to = drag.position
+					_swipe_trail_timer = 0.42
+					_emit_swipe(swipe.normalized())
+					queue_redraw()
 
 
-func _process(_delta: float) -> void:
+func _process(delta: float) -> void:
+	var needs_redraw := false
+	if _tap_ripple_timer > 0.0:
+		_tap_ripple_timer = maxf(0.0, _tap_ripple_timer - delta)
+		needs_redraw = true
+	if _swipe_trail_timer > 0.0:
+		_swipe_trail_timer = maxf(0.0, _swipe_trail_timer - delta)
+		needs_redraw = true
+
 	if _left_touch_id == -1:
 		var kx := Input.get_axis("ui_left", "ui_right")
 		var ky := Input.get_axis("ui_down", "ui_up")
@@ -97,8 +141,21 @@ func _process(_delta: float) -> void:
 			ky = 1.0
 		steer_input = Vector2(kx, ky).limit_length(1.0)
 
-	if _right_touch_id == -1:
-		is_stalling = Input.is_key_pressed(KEY_SPACE)
+	if _right_touch_id != -1:
+		_right_hold_time += delta
+		if not _right_swiped and not is_stalling and _right_hold_time >= stall_hold_delay:
+			is_stalling = true
+			needs_redraw = true
+	else:
+		var space_now := Input.is_key_pressed(KEY_SPACE)
+		if space_now and not _was_space_pressed:
+			is_stalling = true
+		elif not space_now and _was_space_pressed:
+			is_stalling = false
+		_was_space_pressed = space_now
+
+	if needs_redraw:
+		queue_redraw()
 
 
 func _unhandled_key_input(event: InputEvent) -> void:
@@ -126,6 +183,7 @@ func _unhandled_key_input(event: InputEvent) -> void:
 				paddle_stroked.emit()
 			KEY_ENTER:
 				swipe_up_triggered.emit()
+				right_tapped.emit()
 				intro_skip_requested.emit()
 
 
@@ -154,8 +212,21 @@ func _emit_swipe(dir: Vector2) -> void:
 
 
 func _draw() -> void:
-	if not show_debug_stick or _left_touch_id == -1:
+	if not show_debug_stick:
 		return
-	var knob := _left_origin + (_left_current - _left_origin).limit_length(stick_radius)
-	draw_arc(_left_origin, stick_radius, 0.0, TAU, 32, Color(1.0, 1.0, 1.0, 0.32), 2.5)
-	draw_circle(knob, 24.0, Color(1.0, 1.0, 1.0, 0.52))
+	if _left_touch_id != -1:
+		var knob := _left_origin + (_left_current - _left_origin).limit_length(stick_radius)
+		draw_arc(_left_origin, stick_radius, 0.0, TAU, 32, Color(0.72, 0.96, 1.0, 0.34), 2.5)
+		draw_arc(_left_origin, stick_radius * deadzone_ratio, 0.0, TAU, 16, Color(1.0, 1.0, 1.0, 0.22), 1.5)
+		draw_line(_left_origin, knob, Color(0.32, 0.92, 0.98, 0.55), 3.0)
+		draw_circle(knob, 24.0, Color(0.95, 0.99, 1.0, 0.62))
+	if _right_touch_id != -1 and is_stalling:
+		draw_arc(_right_origin, 42.0, 0.0, TAU, 28, Color(0.24, 0.92, 0.96, 0.58), 3.5)
+	if _tap_ripple_timer > 0.0:
+		var t := 1.0 - (_tap_ripple_timer / 0.34)
+		draw_arc(_tap_ripple_pos, lerpf(16.0, 56.0, t), 0.0, TAU, 24, Color(0.55, 0.96, 1.0, 0.52 * (1.0 - t)), 2.5)
+	if _swipe_trail_timer > 0.0:
+		var st := _swipe_trail_timer / 0.42
+		draw_line(_swipe_trail_from, _swipe_trail_to, Color(1.0, 0.86, 0.28, 0.78 * st), 4.0)
+		draw_circle(_swipe_trail_to, 10.0 * st, Color(1.0, 0.92, 0.45, 0.85 * st))
+
