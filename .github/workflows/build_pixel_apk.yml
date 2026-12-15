@@ -71,6 +71,7 @@ jobs:
 
       - name: Export DawnPatrol-arm64.apk
         run: |
+          set -e
           VERSION_CODE=$((100 + GITHUB_RUN_NUMBER))
           VERSION_NAME="0.7.${GITHUB_RUN_NUMBER}"
           sed -i "s/^version\/code=.*/version\/code=${VERSION_CODE}/" export_presets.cfg
@@ -78,6 +79,28 @@ jobs:
           echo "Exporting Android versionCode=${VERSION_CODE} versionName=${VERSION_NAME}"
           mkdir -p build/android
           godot --headless --verbose --export-debug "Android (Pixel)" build/android/DawnPatrol-arm64.apk
+
+          echo "Fixing Godot 4.7.2 duplicate provider authority in AndroidManifest.xml..."
+          python3 scripts/tools/fix_apk_manifest.py build/android/DawnPatrol-arm64.apk
+
+          SDK_PATH="${ANDROID_SDK_ROOT:-${ANDROID_HOME:-/usr/lib/android-sdk}}"
+          BT_DIR="$(ls -d "${SDK_PATH}"/build-tools/* | sort -V | tail -n 1)"
+          echo "Using Android build-tools: ${BT_DIR}"
+
+          "${BT_DIR}/zipalign" -f -p 4 build/android/DawnPatrol-arm64.apk build/android/DawnPatrol-arm64-aligned.apk
+          mv build/android/DawnPatrol-arm64-aligned.apk build/android/DawnPatrol-arm64.apk
+          "${BT_DIR}/zipalign" -c 4 build/android/DawnPatrol-arm64.apk
+
+          "${BT_DIR}/apksigner" sign --verbose \
+            --ks "$HOME/.android/debug.keystore" \
+            --ks-pass pass:android \
+            --ks-key-alias androiddebugkey \
+            --key-pass pass:android \
+            build/android/DawnPatrol-arm64.apk
+
+          "${BT_DIR}/apksigner" verify --verbose build/android/DawnPatrol-arm64.apk
+          "${BT_DIR}/aapt2" dump badging build/android/DawnPatrol-arm64.apk | head -n 20
+          "${BT_DIR}/aapt2" dump xmltree build/android/DawnPatrol-arm64.apk --file AndroidManifest.xml | grep -A 4 "E: provider"
           ls -lh build/android/DawnPatrol-arm64.apk
 
       - name: Upload APK artifact
