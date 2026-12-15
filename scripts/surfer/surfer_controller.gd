@@ -19,9 +19,9 @@ enum BoardType { SHORTBOARD, TWIN_FISH, BIG_WAVE_GUN }
 @export_group("Building Wave Intro, Paddle & Stamina")
 ## Full 8-second building wave cinematic sweep from the beach as flat ocean rises into a breaking wave
 @export var intro_duration: float = 8.0
-@export var initial_paddle_lead_z: float = 18.0
-@export var respawn_paddle_lead_z: float = 16.0
-@export var paddle_cruise_speed: float = 6.2
+@export var initial_paddle_lead_z: float = 36.0
+@export var respawn_paddle_lead_z: float = 32.0
+@export var paddle_cruise_speed: float = 5.4
 @export var paddle_stroke_boost: float = 1.85
 @export var paddle_hold_accel: float = 2.85
 @export var paddle_drag: float = 2.2
@@ -426,8 +426,8 @@ func _start_beach_intro() -> void:
 	if wave_surface != null:
 		wave_surface.set_wave_build(0.0)
 	var break_z := wave_surface.get_break_z() if wave_surface else 0.0
-	wave_z = break_z + initial_paddle_lead_z
-	wave_s = 0.56
+	wave_z = break_z + initial_paddle_lead_z + 12.0
+	wave_s = 0.28
 	speed_z = paddle_cruise_speed
 	s_vel = 0.0
 	intro_progress = 0.0
@@ -448,7 +448,10 @@ func _step_intro_beach(delta: float) -> void:
 	if wave_surface != null:
 		wave_surface.set_wave_build(build_curve)
 
-	wave_z += wave_surface.peel_speed * delta
+	# Let the building wave roll closer from far behind (48m -> 36m) as the ocean rises under the surfer
+	var target_lead := lerpf(initial_paddle_lead_z + 12.0, initial_paddle_lead_z, smoothstep(0.0, 1.0, intro_progress))
+	wave_z = wave_surface.get_break_z() + target_lead
+	wave_s = lerpf(0.28, 0.36, smoothstep(0.15, 1.0, intro_progress))
 	var sample := wave_surface.sample(wave_z, wave_s)
 	_align_to_surface(sample, 0.0, 0.0)
 
@@ -457,7 +460,7 @@ func _step_intro_beach(delta: float) -> void:
 	elif intro_progress < 0.78:
 		prompt_updated.emit("OUTSIDE SET JACKING UP — GET READY TO PADDLE", Color(0.65, 0.95, 0.94))
 	else:
-		prompt_updated.emit("LIP PITCHING — TAP RIGHT TO PADDLE IN!", Color(0.45, 0.98, 0.76))
+		prompt_updated.emit("WAVE APPROACHING — TAP RIGHT TO PADDLE IN!", Color(0.45, 0.98, 0.76))
 
 	if _intro_timer >= intro_duration:
 		if wave_surface != null:
@@ -477,7 +480,7 @@ func _enter_paddle(lead_z: float) -> void:
 		wave_surface.advance_set_wave()
 	var break_z := wave_surface.get_break_z() if wave_surface else 0.0
 	wave_z = break_z + lead_z
-	wave_s = 0.54
+	wave_s = 0.38
 	speed_z = paddle_cruise_speed
 	s_vel = 0.0
 	barrel_depth = 0.0
@@ -489,7 +492,7 @@ func _enter_paddle(lead_z: float) -> void:
 	_tail_lift_pulsed = false
 	duck_dive_alert = false
 	_duck_dive_timer = 0.0
-	_next_surge_timer = 5.5
+	_next_surge_timer = 6.5
 	_surge_window_timer = 0.0
 	drop_progress = 0.0
 	drop_balance = 0.0
@@ -504,7 +507,7 @@ func _enter_paddle(lead_z: float) -> void:
 	_pearl_risk_timer = 0.0
 	_barrel_stall_timer = 0.0
 	_set_state(State.PADDLE)
-	prompt_updated.emit("TAP RIGHT TO PADDLE — LINE UP FOR THE PEAK", Color(0.86, 0.95, 0.98))
+	prompt_updated.emit("WAVE ROLLING IN — TAP RIGHT TO PADDLE INTO POSITION", Color(0.86, 0.95, 0.98))
 
 
 func _update_com_spring(target: Vector2, target_crouch: float, delta: float) -> void:
@@ -547,15 +550,19 @@ func _step_paddle(delta: float) -> void:
 			vfx.emit_burst(16)
 			prompt_updated.emit("WASHED BACK BY CHOP — SWIPE DOWN TO DUCK DIVE", Color(1.0, 0.52, 0.34))
 
-	var target_s_vel := steer.y * 0.50
-	s_vel = lerpf(s_vel, target_s_vel, 5.0 * delta)
-	wave_s = clampf(wave_s + s_vel * delta, 0.28, 0.78)
-
-	var base_cruise := minf(paddle_cruise_speed, wave_surface.peel_speed * 0.54)
-	var target_paddle := base_cruise + steer.x * 1.6
 	var pre_rel_z := wave_z - wave_surface.get_break_z()
-	# Cap paddling below peel_speed while far ahead so the wave reliably closes in under 5s
-	var paddle_speed_cap := wave_surface.peel_speed * (1.06 if pre_rel_z <= 15.0 else 0.78)
+	var target_s_vel := steer.y * 0.50
+	# Natural ocean swell draw-up lifts the surfer smoothly onto the mid-face as the wave closes in
+	if absf(steer.y) < 0.12 and pre_rel_z < 22.0 and wave_s < 0.50:
+		target_s_vel += 0.10
+	s_vel = lerpf(s_vel, target_s_vel, 5.0 * delta)
+	wave_s = clampf(wave_s + s_vel * delta, 0.24, 0.78)
+
+	var base_cruise := minf(paddle_cruise_speed, wave_surface.peel_speed * 0.46)
+	var target_paddle := base_cruise + steer.x * 1.5
+	# Cap paddling while the wave approaches from far behind so it rolls in smoothly in ~3.5-5s,
+	# then unlock full sprint speed as the tail lifts inside 16m
+	var paddle_speed_cap := wave_surface.peel_speed * (1.08 if pre_rel_z <= 16.5 else 0.58)
 	if holding_paddle and _duck_dive_timer <= 0.0 and paddle_stamina > 0.04:
 		var fatigue_mult := lerpf(0.40, 1.0, clampf(paddle_stamina / 0.35, 0.0, 1.0))
 		speed_z += paddle_hold_accel * _board_planing_area * fatigue_mult * delta
@@ -565,7 +572,7 @@ func _step_paddle(delta: float) -> void:
 		speed_z = lerpf(speed_z, target_paddle, paddle_drag * delta)
 		paddle_stamina = minf(1.0, paddle_stamina + stamina_regen_rate * delta)
 		_paddle_rock_phase += delta * 4.5
-	speed_z = clampf(speed_z, 4.4, paddle_speed_cap)
+	speed_z = clampf(speed_z, 4.0, paddle_speed_cap)
 
 	wave_z += speed_z * delta
 	var sample := wave_surface.sample(wave_z, wave_s)
@@ -573,10 +580,10 @@ func _step_paddle(delta: float) -> void:
 	takeoff_alignment = takeoff["alignment"]
 	var rel_z: float = takeoff["rel_z"]
 	var closing_speed := maxf(1.5, wave_surface.peel_speed - speed_z)
-	paddle_eta_sec = maxf(0.0, (rel_z - 10.0) / closing_speed)
+	paddle_eta_sec = maxf(0.0, (rel_z - 12.0) / closing_speed)
 
 	var updraft: float = sample["updraft_speed"]
-	tail_lift_ratio = clampf(1.0 - (rel_z - 5.0) / 13.0, 0.0, 1.0) * clampf(sample["steepness"] * 1.5 + updraft * 0.08, 0.0, 1.0)
+	tail_lift_ratio = clampf(1.0 - (rel_z - 5.0) / 14.0, 0.0, 1.0) * clampf(sample["steepness"] * 1.5 + updraft * 0.08, 0.0, 1.0)
 	if tail_lift_ratio >= 0.48 and not _tail_lift_pulsed:
 		_tail_lift_pulsed = true
 		_vibrate(14)
@@ -603,7 +610,7 @@ func _step_paddle(delta: float) -> void:
 			_handle_missed_wave()
 		return
 
-	if rel_z <= 14.5 and paddle_speed_ratio >= 0.78 and wave_s >= 0.42 and wave_s <= 0.78 and _duck_dive_timer <= 0.0:
+	if rel_z <= 15.0 and paddle_speed_ratio >= 0.78 and wave_s >= 0.34 and wave_s <= 0.78 and _duck_dive_timer <= 0.0:
 		trick_system.takeoff_commitment = float(takeoff["commitment"])
 		drop_progress = 0.0
 		drop_balance = clampf(-steer.x * 0.22, -0.30, 0.30)
@@ -1190,7 +1197,7 @@ func _on_paddle_stroke() -> void:
 		var drain := stamina_drain_stroke * (1.0 if _time_since_stroke >= 0.34 else 1.25)
 		paddle_stamina = maxf(0.0, paddle_stamina - drain)
 		var pre_rel_z := wave_z - wave_surface.get_break_z()
-		var paddle_cap := wave_surface.peel_speed * (1.06 if pre_rel_z <= 15.0 else 0.78)
+		var paddle_cap := wave_surface.peel_speed * (1.08 if pre_rel_z <= 16.5 else 0.58)
 		speed_z = minf(paddle_cap, speed_z + paddle_stroke_boost * _board_planing_area * rhythm_eff)
 		_time_since_stroke = 0.0
 		_vibrate(14)

@@ -58,6 +58,16 @@ var _custom_anim_player: AnimationPlayer
 var using_custom_rig: bool = false
 var is_mixamo_rig: bool = false
 
+var _bone_hips: int = -1
+var _bone_spine: int = -1
+var _bone_chest: int = -1
+var _bone_lfoot: int = -1
+var _bone_rfoot: int = -1
+var _bone_ltoe: int = -1
+var _bone_rtoe: int = -1
+
+const BOARD_DECK_Y: float = 0.118
+
 
 func setup(clip_paths: Dictionary) -> void:
 	visual_root = Node3D.new()
@@ -376,12 +386,41 @@ func _try_load_custom_surfer(clip_paths: Dictionary) -> void:
 	_custom_skeleton = _find_node_of_type(_custom_model_root, "Skeleton3D") as Skeleton3D
 	_custom_anim_player = _find_node_of_type(_custom_model_root, "AnimationPlayer") as AnimationPlayer
 	is_mixamo_rig = _detect_mixamo_skeleton(_custom_skeleton)
+	_cache_skeleton_bones()
 	using_custom_rig = true
 	_setup_custom_animations(clip_paths)
 
 	for n in [_pelvis_node, _front_thigh, _front_shin, _back_thigh, _back_shin]:
 		if n != null:
 			n.visible = false
+
+
+func _cache_skeleton_bones() -> void:
+	_bone_hips = -1
+	_bone_spine = -1
+	_bone_chest = -1
+	_bone_lfoot = -1
+	_bone_rfoot = -1
+	_bone_ltoe = -1
+	_bone_rtoe = -1
+	if _custom_skeleton == null:
+		return
+	for i in range(_custom_skeleton.get_bone_count()):
+		var bn := _custom_skeleton.get_bone_name(i).to_lower()
+		if _bone_hips == -1 and ("hips" in bn or "pelvis" in bn):
+			_bone_hips = i
+		elif _bone_spine == -1 and bn.ends_with("spine"):
+			_bone_spine = i
+		elif _bone_chest == -1 and ("spine2" in bn or "chest" in bn):
+			_bone_chest = i
+		elif _bone_lfoot == -1 and ("leftfoot" in bn or "foot_l" in bn or "l_foot" in bn):
+			_bone_lfoot = i
+		elif _bone_rfoot == -1 and ("rightfoot" in bn or "foot_r" in bn or "r_foot" in bn):
+			_bone_rfoot = i
+		elif _bone_ltoe == -1 and ("lefttoebase" in bn or "toe_l" in bn) and not ("end" in bn):
+			_bone_ltoe = i
+		elif _bone_rtoe == -1 and ("righttoebase" in bn or "toe_r" in bn) and not ("end" in bn):
+			_bone_rtoe = i
 
 
 func _apply_outfit_to_custom_model(root: Node, body_color: Color, accent_color: Color) -> void:
@@ -446,6 +485,11 @@ func _harvest_animation_from_scene(scene_path: String, clip_name: String, loop_c
 	temp_inst.free()
 
 
+func _sample_rotated_bone(bone_idx: int, rot_basis: Basis) -> Vector3:
+	var p := (_custom_skeleton.transform * _custom_skeleton.get_bone_global_pose(bone_idx)).origin
+	return rot_basis * p
+
+
 func _update_custom_skeleton_rig(
 	state_id: int,
 	com_pos: Vector2,
@@ -460,36 +504,42 @@ func _update_custom_skeleton_rig(
 	var prone := (state_id == 0 or state_id == 1)
 
 	if prone:
+		var rot_deg := Vector3(0.0, base_yaw, 0.0)
 		if duck_dive_active and _has_custom_anim("dawn_patrol/DuckDive"):
-			_custom_model_root.position = Vector3(0.0, 0.14, 0.05)
-			_custom_model_root.rotation_degrees = Vector3(0.0, base_yaw, 0.0)
 			_play_custom_anim("dawn_patrol/DuckDive", 1.4)
 		elif _has_custom_anim("dawn_patrol/Paddle"):
 			var stroke_speed := (1.45 if holding_paddle else 0.85) * lerpf(0.55, 1.05, paddle_stamina)
-			_custom_model_root.position = Vector3(0.0, 0.24, 0.08)
-			_custom_model_root.rotation_degrees = Vector3(0.0, base_yaw, 0.0)
 			_play_custom_anim("dawn_patrol/Paddle", stroke_speed)
 		else:
-			_custom_model_root.position = Vector3(0.0, 0.22, 0.08)
-			_custom_model_root.rotation_degrees = Vector3(-84.0 if is_mixamo_rig else 84.0, base_yaw, 0.0)
+			rot_deg = Vector3(-84.0 if is_mixamo_rig else 84.0, base_yaw, 0.0)
 			_play_custom_anim("Paddle_Loop", 1.0)
+
+		_custom_model_root.rotation_degrees = rot_deg
+		if _custom_skeleton != null and _bone_hips != -1:
+			var rb := _custom_model_root.basis
+			var hips_p := _sample_rotated_bone(_bone_hips, rb)
+			var lowest_torso_y := hips_p.y
+			if _bone_spine != -1:
+				lowest_torso_y = minf(lowest_torso_y, _sample_rotated_bone(_bone_spine, rb).y)
+			if _bone_chest != -1:
+				lowest_torso_y = minf(lowest_torso_y, _sample_rotated_bone(_bone_chest, rb).y)
+			# Lock surfer belly/chest flush onto the surfboard top deck (BOARD_DECK_Y + ~9cm torso half-thickness)
+			var target_torso_y := BOARD_DECK_Y + 0.09
+			var offset_y := target_torso_y - lowest_torso_y
+			var offset_x := -hips_p.x
+			var offset_z := 0.08 - hips_p.z
+			_custom_model_root.position = Vector3(offset_x, offset_y, offset_z)
+		else:
+			_custom_model_root.position = Vector3(0.0, BOARD_DECK_Y - 0.56, 0.24)
 		return
 
-	var hip_drop := lerpf(0.0, -0.26, com_crouch)
 	var stance_yaw := base_yaw - 34.0
-	var pitch := lerpf(3.0, 18.0, com_crouch) + com_pos.x * 11.0
+	var pitch := lerpf(2.0, 14.0, com_crouch) + com_pos.x * 9.0
 	var extra_roll := 0.0
 	if active_air_trick == "METHOD_AIR":
 		extra_roll = 18.0
 	elif active_air_trick == "CHRIST_AIR":
 		pitch = -10.0
-
-	_custom_model_root.position = Vector3(com_pos.y * 0.18, 0.08 + hip_drop, -com_pos.x * 0.20)
-	_custom_model_root.rotation_degrees = Vector3(
-		-pitch if is_mixamo_rig else pitch,
-		stance_yaw,
-		-com_pos.y * 20.0 + extra_roll
-	)
 
 	if state_id == 2:
 		_play_custom_anim("dawn_patrol/PopUp", 1.35)
@@ -501,6 +551,40 @@ func _update_custom_skeleton_rig(
 		_play_custom_anim("dawn_patrol/Claim", 1.2)
 	else:
 		_play_custom_anim("Idle_Stance", 1.0)
+
+	_custom_model_root.rotation_degrees = Vector3(
+		-pitch if is_mixamo_rig else pitch,
+		stance_yaw,
+		-com_pos.y * 16.0 + extra_roll
+	)
+
+	if _custom_skeleton != null and _bone_lfoot != -1 and _bone_rfoot != -1:
+		var rb := _custom_model_root.basis
+		var lf := _sample_rotated_bone(_bone_lfoot, rb)
+		var rf := _sample_rotated_bone(_bone_rfoot, rb)
+		# Foot ankle joint sits ~8cm above sole; toe base sits ~2.2cm above sole
+		var sole_y := minf(lf.y, rf.y) - 0.080
+		if _bone_ltoe != -1:
+			sole_y = minf(sole_y, _sample_rotated_bone(_bone_ltoe, rb).y - 0.022)
+		if _bone_rtoe != -1:
+			sole_y = minf(sole_y, _sample_rotated_bone(_bone_rtoe, rb).y - 0.022)
+		# During early PopUp while still pushing off the deck, also prevent chest from hovering
+		if state_id == 2 and _bone_hips != -1:
+			var hips_y := _sample_rotated_bone(_bone_hips, rb).y
+			if hips_y < 0.42:
+				sole_y = minf(sole_y, hips_y - 0.09)
+
+		var foot_mid := (lf + rf) * 0.5
+		var tweak_lift := 0.03 if active_air_trick == "BENIHANA" else 0.0
+		var target_x := com_pos.y * 0.09
+		var target_z := 0.04 - com_pos.x * 0.14
+		_custom_model_root.position = Vector3(
+			target_x - foot_mid.x,
+			BOARD_DECK_Y + tweak_lift - sole_y,
+			target_z - foot_mid.z
+		)
+	else:
+		_custom_model_root.position = Vector3(com_pos.y * 0.12, BOARD_DECK_Y - 0.04, -com_pos.x * 0.16)
 
 
 func _detect_mixamo_skeleton(skel: Skeleton3D) -> bool:

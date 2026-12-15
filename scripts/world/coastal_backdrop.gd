@@ -6,7 +6,7 @@ extends Node3D
 ## Gently follows surfer Z with subtle parallax so the beach never runs out during long rides.
 
 @export var follow_target: Node3D
-@export var shore_distance_x: float = 162.0
+@export var shore_distance_x: float = 136.0
 @export var parallax_factor: float = 0.85
 
 var _anchor_z: float = 0.0

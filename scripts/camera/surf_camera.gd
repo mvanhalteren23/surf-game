@@ -10,8 +10,8 @@ extends Camera3D
 @export var beach_mid_offset: Vector3 = Vector3(24.0, 4.6, 10.0)
 @export var beach_look_ahead: Vector3 = Vector3(-4.0, 1.8, -6.0)
 ## Low behind-the-back paddle view (~1 ft above thighs looking down the wave line)
-@export var paddle_offset: Vector3 = Vector3(0.55, 0.62, -2.35)
-@export var paddle_look_ahead: Vector3 = Vector3(-0.80, 0.78, 11.0)
+@export var paddle_offset: Vector3 = Vector3(0.85, 0.72, -2.55)
+@export var paddle_look_ahead: Vector3 = Vector3(-1.10, 0.85, 11.5)
 
 @export_group("Drop-In Zoom & Third-Person Over-the-Shoulder Ride")
 @export var drop_in_offset: Vector3 = Vector3(4.6, 2.5, -5.0)
