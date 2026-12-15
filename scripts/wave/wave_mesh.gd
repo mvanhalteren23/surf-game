@@ -18,7 +18,7 @@ extends MeshInstance3D
 @export var face_s_segments: int = 40
 @export var skirt_z_segments: int = 44
 @export var skirt_x_segments: int = 22
-@export var length_behind: float = 64.0
+@export var length_behind: float = 88.0
 @export var length_ahead: float = 126.0
 
 var _shader_mat: ShaderMaterial

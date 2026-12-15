@@ -523,11 +523,11 @@ func _update_custom_skeleton_rig(
 				lowest_torso_y = minf(lowest_torso_y, _sample_rotated_bone(_bone_spine, rb).y)
 			if _bone_chest != -1:
 				lowest_torso_y = minf(lowest_torso_y, _sample_rotated_bone(_bone_chest, rb).y)
-			# Lock surfer belly/chest flush onto the surfboard top deck (BOARD_DECK_Y + ~9cm torso half-thickness)
-			var target_torso_y := BOARD_DECK_Y + 0.09
+			# Lock surfer belly/chest firmly onto the surfboard top deck (zero gap)
+			var target_torso_y := BOARD_DECK_Y + 0.055
 			var offset_y := target_torso_y - lowest_torso_y
 			var offset_x := -hips_p.x
-			var offset_z := 0.08 - hips_p.z
+			var offset_z := 0.10 - hips_p.z
 			_custom_model_root.position = Vector3(offset_x, offset_y, offset_z)
 		else:
 			_custom_model_root.position = Vector3(0.0, BOARD_DECK_Y - 0.56, 0.24)
@@ -625,7 +625,8 @@ func _play_custom_anim(clip_name: String, speed_scale: float = 1.0) -> void:
 				target_clip = a
 				break
 	if target_clip != "" and _custom_anim_player.current_animation != target_clip:
-		_custom_anim_player.play(target_clip, 0.14)
+		_custom_anim_player.play(target_clip, 0.10)
+		_custom_anim_player.advance(0.0)
 
 
 func _solve_two_bone_leg(thigh: MeshInstance3D, shin: MeshInstance3D, hip: Vector3, foot: Vector3, pole_dir: Vector3) -> void:

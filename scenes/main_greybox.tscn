@@ -13,7 +13,6 @@
 [ext_resource type="Script" path="res://scripts/social/social_hud.gd" id="11_shud"]
 [ext_resource type="Script" path="res://scripts/audio/audio_controller.gd" id="12_audio"]
 [ext_resource type="Texture2D" path="res://assets/sky/dawn_patrol_beach_sky.jpg" id="13_skytex"]
-[ext_resource type="Script" path="res://scripts/world/coastal_backdrop.gd" id="14_coast"]
 [ext_resource type="Script" path="res://scripts/world/hazard_manager.gd" id="15_hazards"]
 
 [sub_resource type="PanoramaSkyMaterial" id="SkyMat_1"]
@@ -58,10 +57,6 @@ script = ExtResource("2_wave_surf")
 [node name="WaveMesh" type="MeshInstance3D" parent="." node_paths=PackedStringArray("wave_surface", "follow_target")]
 script = ExtResource("3_wave_mesh")
 wave_surface = NodePath("../WaveSurface")
-follow_target = NodePath("../SurferController")
-
-[node name="CoastalBackdrop" type="Node3D" parent="." node_paths=PackedStringArray("follow_target")]
-script = ExtResource("14_coast")
 follow_target = NodePath("../SurferController")
 
 [node name="HazardManager" type="Node3D" parent="." node_paths=PackedStringArray("wave_surface", "surfer")]

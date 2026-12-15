@@ -73,8 +73,9 @@ float eval_curl(float z, vec4 sec) {
 	float raw_curl;
 	if (rel_z >= 0.0) {
 		float shoulder_t = clamp(rel_z / u_open_shoulder_len, 0.0, 1.0);
-		float base_curl = mix(0.96, 0.14, smoothstep(0.0, 1.0, shoulder_t));
-		raw_curl = clamp(base_curl + section_mod, 0.10, 1.12);
+		float base_curl = mix(0.96, 0.0, smoothstep(0.0, 1.0, shoulder_t));
+		float mod_scale = 1.0 - smoothstep(0.55, 1.0, shoulder_t);
+		raw_curl = clamp(base_curl + section_mod * mod_scale, 0.0, 1.12);
 	} else {
 		float close_t = clamp(-rel_z / u_closeout_len, 0.0, 1.0);
 		float base_curl = mix(0.96, 1.54, smoothstep(0.0, 1.0, close_t));
@@ -86,7 +87,9 @@ float eval_curl(float z, vec4 sec) {
 float eval_height(float z, vec4 sec) {
 	float h_mod = (sin(z * 0.026 + u_phases.y) * 0.55 + cos(z * 0.062 + u_phases.z) * 0.45) * 0.14;
 	float slab_boost = sec.x * 0.18 + sec.w * 0.08 - sec.z * 0.12;
-	float full_h = u_base_height * (1.0 + h_mod + slab_boost);
+	float far_t = smoothstep(u_open_shoulder_len * 0.85, u_open_shoulder_len * 2.1, z - u_break_z);
+	float shoulder_scale = mix(1.0, 0.34, far_t);
+	float full_h = u_base_height * (1.0 + h_mod + slab_boost) * shoulder_scale;
 	float swell_base = 0.28 + 0.10 * sin(z * 0.04 + u_phases.x);
 	return mix(swell_base, full_h, smoothstep(0.0, 1.0, u_wave_build));
 }
@@ -139,7 +142,7 @@ vec3 eval_ocean_point_cached(float z, float param_v, float region, vec4 sec, flo
 		return vec3(x + line_offset_x, y, z);
 	} else if (region < 1.5) {
 		float t_out = clamp(param_v, 0.0, 1.0);
-		float x = line_offset_x + u_face_width + pow(t_out, 1.55) * 165.0;
+		float x = line_offset_x + u_face_width + pow(t_out, 1.55) * 115.0;
 		float swell = (
 			sin(x * 0.14 - u_time * 1.45 + z * 0.025) * 0.24
 			+ cos(x * 0.06 - u_time * 0.95 - z * 0.018) * 0.16

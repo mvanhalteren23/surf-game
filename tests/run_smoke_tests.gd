@@ -144,11 +144,15 @@ func _test_main_scene_spots_hazards_and_air_cap() -> void:
 	var wave_mesh := inst.get_node_or_null("WaveMesh") as WaveMesh
 	var surfer := inst.get_node_or_null("SurferController") as SurferController
 	var cam := inst.get_node_or_null("SurfCamera") as SurfCamera
-	var coast := inst.get_node_or_null("CoastalBackdrop") as CoastalBackdrop
+	var env := inst.get_node_or_null("WorldEnvironment") as WorldEnvironment
 	var hazards := inst.get_node_or_null("HazardManager") as HazardManager
 
-	_assert(wave_surf != null and wave_mesh != null and surfer != null and cam != null and coast != null and hazards != null,
-		"All core scene nodes (including CoastalBackdrop & HazardManager) exist")
+	_assert(wave_surf != null and wave_mesh != null and surfer != null and cam != null and hazards != null,
+		"All core scene nodes (WaveSurface, WaveMesh, Surfer, Camera, HazardManager) exist")
+	_assert(inst.get_node_or_null("CoastalBackdrop") == null,
+		"3D CoastalBackdrop mesh removed (skybox-only beach & open ocean)")
+	_assert(env != null and env.environment != null and is_equal_approx(env.environment.sky_rotation.y, 3.14159),
+		"Skybox rotated 180 deg so open ocean is behind wave and beach is in front")
 
 	# Test all 3 Surf Areas apply distinct wave physics cleanly
 	loop.apply_surf_spot("EMERALD_POINT", false)
@@ -168,6 +172,10 @@ func _test_main_scene_spots_hazards_and_air_cap() -> void:
 		hazards._physics_process(dt)
 	_assert(surfer.state == SurferController.State.PADDLE, "8s intro transitions cleanly into PADDLE state")
 	_assert(wave_surf.wave_build >= 0.99, "Wave reaches full wave_build=1.0 after 8s intro")
+	var start_rel_z := surfer.wave_z - wave_surf.get_break_z()
+	var start_curl := wave_surf.get_curl_amount(surfer.wave_z)
+	_assert(start_rel_z >= 45.0 and start_curl <= 0.05,
+		"Wave starts well behind surfer (rel_z=%.1fm, curl=%.2f) with no lip curling over them" % [start_rel_z, start_curl])
 
 	# Verify sparse lineup hazards spawn deterministically ahead of the surfer
 	surfer.state = SurferController.State.CARVE

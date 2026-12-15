@@ -171,8 +171,9 @@ func _compute_curl(z: float, break_z: float, sec: Dictionary) -> float:
 	var raw_curl := 0.0
 	if rel_z >= 0.0:
 		var shoulder_t := clampf(rel_z / open_shoulder_length, 0.0, 1.0)
-		var base_curl := lerpf(0.96, 0.14, smoothstep(0.0, 1.0, shoulder_t))
-		raw_curl = clampf(base_curl + section_mod, 0.10, 1.12)
+		var base_curl := lerpf(0.96, 0.0, smoothstep(0.0, 1.0, shoulder_t))
+		var mod_scale := 1.0 - smoothstep(0.55, 1.0, shoulder_t)
+		raw_curl = clampf(base_curl + section_mod * mod_scale, 0.0, 1.12)
 	else:
 		var close_t := clampf(-rel_z / closeout_length, 0.0, 1.0)
 		var base_curl := lerpf(0.96, 1.54, smoothstep(0.0, 1.0, close_t))
@@ -185,16 +186,18 @@ func _compute_curl(z: float, break_z: float, sec: Dictionary) -> float:
 func get_local_height(z: float, t: float = -1.0) -> float:
 	var time_val := elapsed_time if t < 0.0 else t
 	var sec := get_section_profile(z, time_val)
-	return _compute_height(z, sec)
+	return _compute_height(z, get_break_z(time_val), sec)
 
 
-func _compute_height(z: float, sec: Dictionary) -> float:
+func _compute_height(z: float, break_z: float, sec: Dictionary) -> float:
 	var h_mod := (
 		sin(z * 0.026 + _phase_b) * 0.55
 		+ cos(z * 0.062 + _phase_c) * 0.45
 	) * 0.14
 	var slab_boost: float = float(sec["slab"]) * 0.18 + float(sec["wedge"]) * 0.08 - float(sec["lull"]) * 0.12
-	var full_h := base_height * set_size_multiplier * (1.0 + h_mod + slab_boost)
+	var far_t := smoothstep(open_shoulder_length * 0.85, open_shoulder_length * 2.1, z - break_z)
+	var shoulder_scale := lerpf(1.0, 0.34, far_t)
+	var full_h := base_height * set_size_multiplier * (1.0 + h_mod + slab_boost) * shoulder_scale
 	var swell_base := 0.28 + 0.10 * sin(z * 0.04 + _phase_a)
 	return lerpf(swell_base, full_h, smoothstep(0.0, 1.0, wave_build))
 
@@ -257,9 +260,10 @@ func get_takeoff_zone_info(z: float, s: float, t: float = -1.0) -> Dictionary:
 
 func get_point(z: float, s: float, t: float = -1.0) -> Vector3:
 	var time_val := elapsed_time if t < 0.0 else t
+	var break_z := get_break_z(time_val)
 	var sec := get_section_profile(z, time_val)
-	var curl := _compute_curl(z, get_break_z(time_val), sec)
-	var h := _compute_height(z, sec)
+	var curl := _compute_curl(z, break_z, sec)
+	var h := _compute_height(z, break_z, sec)
 	return _eval_point_fast(z, s, curl, h, sec)
 
 
@@ -298,7 +302,7 @@ func sample(z: float, s: float, t: float = -1.0) -> Dictionary:
 
 	var sec := get_section_profile(z, time_val)
 	var curl := _compute_curl(z, break_z, sec)
-	var h := _compute_height(z, sec)
+	var h := _compute_height(z, break_z, sec)
 
 	var p := _eval_point_fast(z, s, curl, h, sec)
 	var p_s := _eval_point_fast(z, minf(s + eps_s, 1.0), curl, h, sec)
@@ -307,7 +311,7 @@ func sample(z: float, s: float, t: float = -1.0) -> Dictionary:
 
 	var sec_z := get_section_profile(z + eps_z, time_val)
 	var curl_z := _compute_curl(z + eps_z, break_z, sec_z)
-	var h_z := _compute_height(z + eps_z, sec_z)
+	var h_z := _compute_height(z + eps_z, break_z, sec_z)
 	var p_z := _eval_point_fast(z + eps_z, s, curl_z, h_z, sec_z)
 
 	var tangent_z := (p_z - p).normalized()

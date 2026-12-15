@@ -10,7 +10,7 @@ signal daily_run_completed(score: int, heat_total: float, spot_id: String, ghost
 @onready var sun_light: DirectionalLight3D = $DirectionalLight3D
 @onready var wave_surface: WaveSurface = $WaveSurface
 @onready var wave_mesh: WaveMesh = $WaveMesh
-@onready var coastal_backdrop: CoastalBackdrop = $CoastalBackdrop
+@onready var coastal_backdrop: CoastalBackdrop = get_node_or_null("CoastalBackdrop") as CoastalBackdrop
 @onready var hazard_manager: HazardManager = $HazardManager
 @onready var surfer: SurferController = $SurferController
 @onready var ghost_recorder: GhostRecorder = $GhostRecorder
@@ -53,7 +53,7 @@ func apply_surf_spot(spot_id: String, restart_heat: bool = true) -> void:
 	if sun_light != null:
 		sun_light.light_color = current_spot.sun_color
 		sun_light.light_energy = current_spot.sun_energy
-		sun_light.rotation_degrees = Vector3(current_spot.sun_pitch_deg, 38.0, 0.0)
+		sun_light.rotation_degrees = Vector3(current_spot.sun_pitch_deg, -105.0, 0.0)
 	if world_env != null and world_env.environment != null:
 		world_env.environment.fog_light_color = current_spot.fog_color
 		world_env.environment.fog_density = current_spot.fog_density

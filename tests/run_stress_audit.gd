@@ -39,7 +39,6 @@ func _run_stress_tests() -> void:
 
 	var loop := inst as GameLoop
 	var wave := inst.get_node("WaveSurface") as WaveSurface
-	var coast := inst.get_node("CoastalBackdrop") as CoastalBackdrop
 	var surfer := inst.get_node("SurferController") as SurferController
 	var touch := inst.get_node("TouchLayer/TouchControls") as TouchControls
 	var hazards := inst.get_node("HazardManager") as HazardManager
@@ -49,10 +48,7 @@ func _run_stress_tests() -> void:
 
 	# 1. Mesh Winding & Normal Orientation Audit (catch inverted/invisible meshes!)
 	print("\n--- 1. MESH WINDING & NORMAL ORIENTATION ---")
-	var beach := coast.get_node_or_null("GoldenBeach") as MeshInstance3D
-	var ridge := coast.get_node_or_null("CoastalHeadlands") as MeshInstance3D
-	print("  GoldenBeach avg normal.y      = %.3f (MUST be > 0, else backface culled!)" % _avg_mesh_normal_y(beach.mesh))
-	print("  CoastalHeadlands avg normal.y = %.3f (MUST be > 0, else backface culled!)" % _avg_mesh_normal_y(ridge.mesh))
+	print("  CoastalBackdrop 3D mesh       = %s (expected null — skybox-only beach)" % str(inst.get_node_or_null("CoastalBackdrop")))
 	print("  SurfboardMesh avg normal.y    = %.3f (top+bottom mixed; checking top verts)" % _avg_mesh_normal_y(surfer.rig.board_node.mesh))
 
 	# Check surfboard top deck normals specifically (first half of triangles)
