@@ -36,6 +36,12 @@ const OUTFIT_META: Dictionary = {
 
 const BOARD_DECK_Y: float = 0.118
 
+## Overhand crawl paddle cycle (driven by SurferController). 1.0 = one full cycle (left + right stroke).
+var paddle_phase: float = 0.0
+## 0 = lazy glide, 1 = full sprint. Raises the chest and digs the stroke deeper.
+var paddle_intensity: float = 0.0
+var _prone_bones: Dictionary = {}
+
 var outfit_type: OutfitType = OutfitType.DAWN_PATROL_WETSUIT
 var board_skin_id: String = ""
 var equipped_crown_id: String = ""
@@ -752,25 +758,24 @@ func _update_custom_skeleton_rig(
 
 	if prone:
 		var rot_deg := Vector3(0.0, base_yaw, 0.0)
-		if duck_dive_active and _has_custom_anim("dawn_patrol/DuckDive"):
+		if is_mixamo_rig and _custom_skeleton != null:
+			# Procedural prone pose + overhand crawl: the imported paddle clip stood the surfer
+			# upright off the board, so the whole prone body is posed bone-by-bone instead.
+			if _custom_anim_player != null and _custom_anim_player.is_playing():
+				_custom_anim_player.stop()
+			_pose_prone_procedural(paddle_phase, paddle_intensity, duck_dive_active)
+		elif duck_dive_active and _has_custom_anim("dawn_patrol/DuckDive"):
 			_play_custom_anim("dawn_patrol/DuckDive", 1.45)
+			_custom_anim_player.advance(delta)
 		elif _has_custom_anim("dawn_patrol/Paddle"):
 			var stroke_speed := (1.55 if holding_paddle else 0.85) * lerpf(0.55, 1.08, paddle_stamina)
 			_play_custom_anim("dawn_patrol/Paddle", stroke_speed)
+			_custom_anim_player.advance(delta)
 		else:
 			rot_deg = Vector3(-84.0 if is_mixamo_rig else 84.0, base_yaw, 0.0)
 			_play_custom_anim("Paddle_Loop", 1.0)
-
-		if _custom_anim_player != null:
-			_custom_anim_player.advance(delta)
-
-		# Expressive horizon head-up + shoulder paddle roll
-		if not duck_dive_active:
-			var roll_sway := sin(_anim_time_accum * (7.5 if holding_paddle else 2.5)) * (8.0 if holding_paddle else 2.5)
-			_apply_additive_bone_euler(_bone_spine1, Vector3(-6.0 if not holding_paddle else -11.0, 0.0, roll_sway * 0.5))
-			_apply_additive_bone_euler(_bone_chest, Vector3(-8.0 if not holding_paddle else -14.0, 0.0, roll_sway * 0.7))
-			_apply_additive_bone_euler(_bone_neck, Vector3(-12.0, 0.0, 0.0))
-			_apply_additive_bone_euler(_bone_head, Vector3(-10.0, 0.0, 0.0))
+			if _custom_anim_player != null:
+				_custom_anim_player.advance(delta)
 
 		_custom_model_root.rotation_degrees = rot_deg
 		if _custom_skeleton != null and _bone_hips != -1:
@@ -951,6 +956,129 @@ func _update_custom_skeleton_rig(
 			_update_crown_transform(_custom_model_root.position + hb + Vector3(0.0, 0.04, 0.0))
 	else:
 		_custom_model_root.position = Vector3(com_pos.y * 0.12, BOARD_DECK_Y - 0.04, -com_pos.x * 0.16)
+
+
+# ---------- Procedural prone paddle (Mixamo skeleton, posed in skeleton space) ----------
+# Skeleton space: character rest faces +Z, up +Y, its right is -X. Prone = head toward +Z
+# (board nose after the model's 180-degree yaw), belly down (-Y).
+
+func _prone_bone(name_suffix: String) -> int:
+	if _prone_bones.is_empty() and _custom_skeleton != null:
+		for i in range(_custom_skeleton.get_bone_count()):
+			var bn := _custom_skeleton.get_bone_name(i).to_lower()
+			var short := bn.substr(bn.rfind("_") + 1) if bn.contains("_") else bn
+			short = short.replace("mixamorig:", "").replace("mixamorig", "")
+			if not _prone_bones.has(short):
+				_prone_bones[short] = i
+	return int(_prone_bones.get(name_suffix, -1))
+
+
+## Hand position (relative to the shoulder) for one arm of an overhand crawl stroke.
+## u in [0,1): 0 = hand enters the water in front, 0..0.55 = pull under the board rail
+## back to the hip, 0.55..1 = elbow-high recovery over the water.
+static func crawl_hand_offset(u: float, side: float, depth: float) -> Dictionary:
+	var theta := 0.0
+	var pull := u < 0.55
+	if pull:
+		theta = PI * (u / 0.55)
+	else:
+		theta = PI + PI * ((u - 0.55) / 0.45)
+	var r := 0.50 + 0.03 * depth if pull else 0.50 - 0.15 * sin(theta - PI)
+	var outward := 0.20 if pull else 0.19
+	var off := Vector3(side * outward, -sin(theta) * r * (0.85 + 0.15 * depth if pull else 1.0), cos(theta) * r)
+	# Elbow pole: high and out on recovery, out and slightly up through the pull ("high elbow catch").
+	var pole := Vector3(side * 0.55, 1.0, -0.15) if not pull else Vector3(side * 1.0, 0.35, 0.0)
+	return {"offset": off, "pole": pole.normalized(), "in_water": pull}
+
+
+func _pose_prone_procedural(phase: float, intensity: float, duck_dive: bool) -> void:
+	var sk := _custom_skeleton
+	var hips := _prone_bone("hips")
+	if sk == null or hips < 0:
+		return
+	var targets := {} # bone -> target direction (skeleton space)
+	var chest_up := deg_to_rad(9.0 + 9.0 * intensity) if not duck_dive else deg_to_rad(-4.0)
+	var spine_names := ["spine", "spine1", "spine2"]
+	for k in range(spine_names.size()):
+		var a := chest_up * float(k + 1) / 3.0
+		targets[_prone_bone(spine_names[k])] = Vector3(0.0, sin(a), cos(a))
+	var look := deg_to_rad(38.0) if not duck_dive else deg_to_rad(-10.0)
+	targets[_prone_bone("neck")] = Vector3(0.0, sin(look), cos(look))
+	targets[_prone_bone("head")] = Vector3(0.0, sin(look * 0.8), cos(look * 0.8))
+
+	# Legs: straight back along the board, toes pointed; a light flutter when sprinting.
+	for side_name in ["left", "right"]:
+		var sx := 1.0 if side_name == "left" else -1.0
+		var flutter := sin(TAU * phase * 2.0 + (0.0 if sx > 0.0 else PI)) * 0.07 * intensity
+		targets[_prone_bone(side_name + "upleg")] = Vector3(sx * 0.07, 0.02 + flutter, -1.0)
+		targets[_prone_bone(side_name + "leg")] = Vector3(sx * 0.03, 0.10 + flutter * 1.6, -1.0)
+		targets[_prone_bone(side_name + "foot")] = Vector3(0.0, 0.12, -1.0)
+		targets[_prone_bone(side_name + "toebase")] = Vector3(0.0, -0.05, -1.0)
+
+	var body_q := Basis(Vector3.RIGHT, PI * 0.5)
+	var global := {}
+	var arm_plan := {}
+	for i in range(sk.get_bone_count()):
+		var rest_local := sk.get_bone_rest(i)
+		var parent := sk.get_bone_parent(i)
+		var parent_g: Transform3D = global[parent] if parent >= 0 and global.has(parent) else Transform3D.IDENTITY
+		var origin_g := parent_g * rest_local.origin
+		var desired: Basis
+		var rest_g := sk.get_bone_global_rest(i).basis
+		if i == hips:
+			desired = body_q * rest_g
+		else:
+			# Arms: two-bone IK toward the crawl hand target, solved when the upper arm is reached.
+			var nm := sk.get_bone_name(i).to_lower()
+			for side_name in ["left", "right"]:
+				if nm.ends_with(side_name + "arm") and not nm.ends_with("forearm"):
+					var sx := 1.0 if side_name == "left" else -1.0
+					var fore := _prone_bone(side_name + "forearm")
+					var hand := _prone_bone(side_name + "hand")
+					if fore < 0 or hand < 0:
+						continue
+					var la := sk.get_bone_rest(fore).origin.length()
+					var lb := sk.get_bone_rest(hand).origin.length()
+					var target_off: Vector3
+					var pole: Vector3
+					if duck_dive:
+						target_off = Vector3(sx * 0.13, -0.30, 0.16)
+						pole = Vector3(sx, 0.3, -0.4).normalized()
+					else:
+						var u := fposmod(phase + (0.0 if sx < 0.0 else 0.5), 1.0)
+						var plan := crawl_hand_offset(u, sx, intensity)
+						target_off = plan["offset"]
+						pole = plan["pole"]
+					var d := clampf(target_off.length(), 0.08, (la + lb) * 0.995)
+					var dir := target_off.normalized()
+					var cos_a := clampf((la * la + d * d - lb * lb) / (2.0 * la * d), -1.0, 1.0)
+					var perp := (pole - dir * pole.dot(dir))
+					perp = perp.normalized() if perp.length() > 0.001 else Vector3.UP
+					var elbow := dir * (la * cos_a) + perp * (la * sqrt(1.0 - cos_a * cos_a))
+					targets[i] = elbow
+					targets[fore] = dir * d - elbow
+					targets[hand] = dir * d - elbow
+			if targets.has(i):
+				var from := rest_g.y.normalized()
+				var to: Vector3 = (targets[i] as Vector3).normalized()
+				if from.dot(to) < -0.9995:
+					desired = Basis(rest_g.x.normalized(), PI) * rest_g
+				else:
+					desired = Basis(Quaternion(from, to)) * rest_g
+			else:
+				desired = parent_g.basis * rest_local.basis
+		desired = desired.orthonormalized()
+		var local_b := (parent_g.basis.inverse() * desired).orthonormalized()
+		global[i] = Transform3D(desired, origin_g)
+		sk.set_bone_pose_position(i, rest_local.origin)
+		sk.set_bone_pose_rotation(i, local_b.get_rotation_quaternion())
+		sk.set_bone_pose_scale(i, Vector3.ONE)
+
+
+## True while this arm's hand is under water (used for paddle splash VFX).
+func is_hand_in_water(left: bool) -> bool:
+	var u := fposmod(paddle_phase + (0.5 if left else 0.0), 1.0)
+	return u < 0.55
 
 
 func _detect_mixamo_skeleton(skel: Skeleton3D) -> bool:

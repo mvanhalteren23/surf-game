@@ -174,6 +174,14 @@ var _barrel_haptic_accum: float = 0.0
 var _drift_haptic_accum: float = 0.0
 var _backwash_cooldown: float = 0.0
 var _paddle_rock_phase: float = 0.0
+## Overhand crawl animation phase (cycles) and queued stroke from taps (cycles still to play).
+var paddle_anim_phase: float = 0.0
+var _paddle_anim_debt: float = 0.0
+var _paddle_anim_intensity: float = 0.0
+## Arm turnover rates (cycles per second). One cycle = a left and a right stroke.
+@export var paddle_anim_glide_rate: float = 0.30
+@export var paddle_anim_sprint_rate: float = 1.35
+@export var paddle_anim_tap_catchup: float = 2.8
 var _claim_timer: float = 0.0
 var _slowmo_timer: float = 0.0
 var _wipeout_timer: float = 0.0
@@ -296,7 +304,8 @@ func _physics_process(delta: float) -> void:
 		State.WIPEOUT:
 			_step_wipeout(delta)
 
-	var holding_paddle := touch_controls.is_stalling if touch_controls else false
+	var holding_paddle := _is_holding_paddle()
+	_advance_paddle_anim(holding_paddle, delta)
 	var face_t := (1.0 - _face_trick_timer / maxf(0.1, _face_trick_duration)) if _face_trick_timer > 0.0 else 0.0
 	rig.update_rig_pose(
 		int(state),
@@ -561,9 +570,35 @@ func _update_com_spring(target: Vector2, target_crouch: float, delta: float) -> 
 	_com_crouch = lerpf(_com_crouch, clampf(target_crouch, 0.0, 1.0), clampf(8.5 * delta, 0.0, 1.0))
 
 
+## Hold anywhere on the right half, or hold the PADDLE button, to sprint-paddle.
+func _is_holding_paddle() -> bool:
+	if touch_controls == null:
+		return false
+	return touch_controls.is_stalling or touch_controls.paddle_button_held
+
+
+func _advance_paddle_anim(holding: bool, delta: float) -> void:
+	var prone := state == State.PADDLE or state == State.INTRO_BEACH
+	if not prone or _duck_dive_timer > 0.0:
+		_paddle_anim_debt = 0.0
+		return
+	var rate := paddle_anim_glide_rate * (0.6 if state == State.INTRO_BEACH else 1.0)
+	if holding and state == State.PADDLE and paddle_stamina > 0.04:
+		rate = paddle_anim_sprint_rate * lerpf(0.65, 1.0, clampf(paddle_stamina / 0.4, 0.0, 1.0))
+	# Each tap queues half a cycle (one arm) that plays out fast, so taps read as snappy strokes.
+	var catchup := minf(_paddle_anim_debt, paddle_anim_tap_catchup * delta)
+	_paddle_anim_debt -= catchup
+	paddle_anim_phase = fposmod(paddle_anim_phase + rate * delta + catchup, 1000.0)
+	var want := 1.0 if (holding or _paddle_anim_debt > 0.05) else 0.2
+	_paddle_anim_intensity = lerpf(_paddle_anim_intensity, want, clampf(6.0 * delta, 0.0, 1.0))
+	if rig != null:
+		rig.paddle_phase = paddle_anim_phase
+		rig.paddle_intensity = _paddle_anim_intensity
+
+
 func _step_paddle(delta: float) -> void:
 	var steer := touch_controls.steer_input if touch_controls else Vector2.ZERO
-	var holding_paddle := touch_controls.is_stalling if touch_controls else false
+	var holding_paddle := _is_holding_paddle()
 
 	if _duck_dive_timer > 0.0:
 		_duck_dive_timer = maxf(0.0, _duck_dive_timer - delta)
@@ -613,7 +648,7 @@ func _step_paddle(delta: float) -> void:
 		paddle_stamina = maxf(0.50 if pre_rel_z > 22.0 else 0.0, paddle_stamina - stamina_drain_hold * drain_scale * delta)
 		_paddle_rock_phase += delta * 13.5
 		if _time_since_stroke >= 0.48:
-			_on_paddle_stroke()
+			_on_paddle_stroke(true)
 	else:
 		speed_z = lerpf(speed_z, target_paddle, paddle_drag * delta)
 		paddle_stamina = minf(1.0, paddle_stamina + stamina_regen_rate * delta)
@@ -642,7 +677,8 @@ func _step_paddle(delta: float) -> void:
 	if _duck_dive_timer > 0.0:
 		global_position -= sample["normal"] * 0.85
 	elif rig.visual_root != null:
-		rig.visual_root.rotation_degrees.z = sin(_paddle_rock_phase) * (8.0 if holding_paddle else 2.5)
+		# Body rolls toward the pulling arm, in step with the stroke.
+		rig.visual_root.rotation_degrees.z = sin(paddle_anim_phase * TAU) * lerpf(2.5, 7.0, _paddle_anim_intensity)
 		rig.visual_root.rotation_degrees.x = -tail_lift_ratio * 14.0
 
 	if takeoff_alignment == "TOO_DEEP" and rel_z < 2.2:
@@ -1301,10 +1337,22 @@ func _step_wipeout(delta: float) -> void:
 		_enter_paddle(respawn_paddle_lead_z)
 
 
-func _on_paddle_stroke() -> void:
+## Public entry for the on-screen PADDLE button.
+func paddle_stroke() -> void:
+	_on_paddle_stroke()
+
+
+## Public entry for the on-screen DUCK DIVE button.
+func duck_dive() -> void:
+	_on_swipe_down()
+
+
+func _on_paddle_stroke(auto_stroke: bool = false) -> void:
 	if state == State.PADDLE and _duck_dive_timer <= 0.0:
 		if paddle_stamina <= 0.04:
 			return
+		if not auto_stroke:
+			_paddle_anim_debt = minf(_paddle_anim_debt + 0.5, 1.0)
 		var pre_rel_z := wave_z - wave_surface.get_break_z()
 		var rhythm_eff := 1.0 if _time_since_stroke >= 0.34 else 0.55
 		var drain_scale := 0.20 if pre_rel_z > 22.0 else 1.0

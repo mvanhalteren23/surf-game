@@ -4,6 +4,11 @@ extends RefCounted
 ## Declarative trick catalog, Special Meter, arcade combo scoring, and WSL 0-10 judging.
 ## Deterministic (zero RNG) so ghost replays and daily challenge scores remain exact.
 
+## Fired for every scored maneuver (used by Progression for daily missions).
+signal maneuver_registered(trick_id: String, category: String, points: int, combo_chain: int)
+## Fired when a wave is finalized with a judged score.
+signal wave_finalized(wave_score: float, wiped_out: bool)
+
 const CATALOG: Dictionary = {
 	# Face & Lip Tricks
 	"POWER_CUTBACK": {"label": "POWER CUTBACK", "category": "FACE", "points": 320, "commit": 0.48, "maneuver": 0.72, "special_gain": 0.16},
@@ -218,6 +223,7 @@ func register_maneuver(trick_id: String, power_scale: float = 1.0) -> Dictionary
 
 	var triggered_special := add_special_charge(float(spec["special_gain"]) * fresh)
 	recompute_live_wave_score()
+	maneuver_registered.emit(trick_id, str(spec["category"]), earned_pts, combo_chain)
 
 	return {
 		"id": trick_id,
@@ -322,6 +328,7 @@ func finalize_wave(wiped_out: bool, finish_tag: String = "") -> Dictionary:
 		band = "FAIR"
 
 	last_judge_note = _build_judge_note(wiped_out, finish_tag)
+	wave_finalized.emit(wave_final, wiped_out)
 	return {
 		"wave_score": wave_final,
 		"band": band,

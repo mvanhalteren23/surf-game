@@ -22,7 +22,9 @@ var _banner_label: Label
 var _prompt_label: Label
 var _gauge_label: Label
 var _gauge_bar: ProgressBar
-var _stand_up_btn: Button
+var _stand_up_btn: ActionButton
+var _paddle_btn: ActionButton
+var _duck_btn: ActionButton
 var _skip_intro_btn: Button
 var _special_btn: Button
 var _guides_btn: Button
@@ -33,6 +35,8 @@ var _combo_label: Label
 var _combo_timer_bar: ProgressBar
 var _mist_edges: Array[ColorRect] = []
 var _banner_timer: float = 0.0
+var _mission_label: Label
+var _mission_refresh: float = 0.0
 var _last_chase_target_name: String = ""
 var _last_chase_target_score: int = 0
 var _passed_all_announced: bool = false
@@ -62,6 +66,12 @@ func _process(delta: float) -> void:
 		if _banner_timer <= 0.0:
 			_banner_label.text = ""
 
+	if _game_loop != null and _mission_label != null:
+		_mission_refresh -= delta
+		if _mission_refresh <= 0.0:
+			_mission_refresh = 0.25
+			_mission_label.text = _game_loop.progression.get_hud_line() if _game_loop.progression != null else ""
+
 	if _game_loop != null:
 		var rem := int(ceilf(_game_loop.time_remaining))
 		var mins := rem / 60
@@ -71,7 +81,15 @@ func _process(delta: float) -> void:
 	if surfer != null:
 		var state_name: String = SurferController.State.keys()[surfer.state]
 		var board_name: String = SurferController.BoardType.keys()[surfer.board_type]
-		_heat_label.text = "SCORE: %d  |  HEAT: %.2f/20" % [surfer.total_score, surfer.heat_total]
+		var pb := 0
+		if _game_loop != null and _game_loop.progression != null:
+			pb = _game_loop.progression.get_pb(_game_loop.current_spot.spot_id)
+		if pb > 0 and surfer.total_score > pb:
+			_heat_label.text = "SCORE: %d  ★ PB PACE  |  HEAT: %.2f/20" % [surfer.total_score, surfer.heat_total]
+		elif pb > 0:
+			_heat_label.text = "SCORE: %d / PB %d  |  HEAT: %.2f/20" % [surfer.total_score, pb, surfer.heat_total]
+		else:
+			_heat_label.text = "SCORE: %d  |  HEAT: %.2f/20" % [surfer.total_score, surfer.heat_total]
 		_waves_label.text = "TOP 2: %.2f + %.2f  |  LIVE: %.1f  |  FLOW: %.1fx" % [
 			surfer.best_waves[0],
 			surfer.best_waves[1],
@@ -171,13 +189,57 @@ func _update_special_ui() -> void:
 		_special_bar.modulate = Color(0.32, 0.88, 0.96)
 
 
+func _make_action_button(kind: ActionButton.Kind, caption: String, accent: Color, r: float, ins: Vector4, extra_right: float) -> ActionButton:
+	var b := ActionButton.new()
+	b.kind = kind
+	b.caption = caption
+	b.accent = accent
+	b.radius = r
+	b.visible = false
+	var w := r * 2.0 + 40.0
+	var h := r * 2.0 + 64.0
+	b.set_anchors_preset(Control.PRESET_BOTTOM_RIGHT)
+	b.offset_right = -(ins.z + 28.0 + extra_right)
+	b.offset_left = b.offset_right - w
+	b.offset_bottom = -(ins.w + 64.0)
+	b.offset_top = b.offset_bottom - h
+	return b
+
+
 func _update_action_buttons() -> void:
 	if _stand_up_btn != null and surfer != null:
 		var show_btn := surfer.state == SurferController.State.DROP_IN
 		_stand_up_btn.visible = show_btn
 		if show_btn:
 			var in_sweet := surfer.drop_progress >= 0.42 and surfer.drop_progress <= 0.86
-			_stand_up_btn.modulate = Color(0.42, 0.98, 0.72) if in_sweet else Color(0.92, 0.90, 0.82)
+			_stand_up_btn.needle = surfer.drop_progress
+			_stand_up_btn.ready_glow = in_sweet
+			_stand_up_btn.hint = "NOW!" if in_sweet else ("WAIT..." if surfer.drop_progress < 0.42 else "LATE!")
+
+	if _paddle_btn != null and surfer != null:
+		var paddling := surfer.state == SurferController.State.PADDLE
+		_paddle_btn.visible = paddling
+		if paddling:
+			var st := surfer.paddle_stamina
+			_paddle_btn.ring_value = st
+			_paddle_btn.ring_color = Color(0.45, 1.0, 0.70) if st > 0.45 else (Color(1.0, 0.80, 0.30) if st > 0.2 else Color(1.0, 0.40, 0.30))
+			_paddle_btn.icon_phase = surfer.paddle_anim_phase
+			var sprint_zone := surfer.tail_lift_ratio > 0.05 or surfer.paddle_eta_sec < 3.0
+			_paddle_btn.ready_glow = sprint_zone and st > 0.2
+			if st < 0.22:
+				_paddle_btn.hint = "REST YOUR ARMS"
+			elif sprint_zone:
+				_paddle_btn.hint = "HOLD = SPRINT!"
+			else:
+				_paddle_btn.hint = "TAP • HOLD = SPRINT"
+		elif _paddle_btn.is_held():
+			var tc := get_tree().get_first_node_in_group("touch_controls") as TouchControls
+			if tc != null:
+				tc.paddle_button_held = false
+
+	if _duck_btn != null and surfer != null:
+		_duck_btn.visible = surfer.state == SurferController.State.PADDLE and surfer.duck_dive_alert
+		_duck_btn.ready_glow = true
 
 	if _skip_intro_btn != null and surfer != null:
 		_skip_intro_btn.visible = surfer.state == SurferController.State.INTRO_BEACH and surfer._intro_timer > 0.35
@@ -378,6 +440,8 @@ func _build_ui() -> void:
 	left_box.add_child(_rival_label)
 	left_box.add_child(_special_label)
 	left_box.add_child(_special_bar)
+	_mission_label = _make_label("", 13, Color(0.62, 1.0, 0.70))
+	left_box.add_child(_mission_label)
 
 	_banner_label = _make_label("", 24, Color.WHITE)
 	_banner_label.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
@@ -425,20 +489,32 @@ func _build_ui() -> void:
 	_combo_pill.add_child(cp_vb)
 	root.add_child(_combo_pill)
 
-	_stand_up_btn = Button.new()
-	_stand_up_btn.text = "STAND UP"
-	_stand_up_btn.visible = false
-	_stand_up_btn.set_anchors_preset(Control.PRESET_CENTER_RIGHT)
-	_stand_up_btn.offset_left = -(ins.z + 216.0)
-	_stand_up_btn.offset_right = -(ins.z + 12.0)
-	_stand_up_btn.offset_top = 20
-	_stand_up_btn.offset_bottom = 110
-	_stand_up_btn.add_theme_font_size_override("font_size", 24)
-	_stand_up_btn.pressed.connect(func() -> void:
+	# Context action buttons, bottom-right above the social bar (thumb zone).
+	_paddle_btn = _make_action_button(ActionButton.Kind.PADDLE, "PADDLE", Color(0.36, 0.90, 1.0), 64.0, ins, 0.0)
+	_paddle_btn.tapped.connect(func() -> void:
+		if surfer != null:
+			surfer.paddle_stroke()
+	)
+	_paddle_btn.held_changed.connect(func(held: bool) -> void:
+		var tc := get_tree().get_first_node_in_group("touch_controls") as TouchControls
+		if tc != null:
+			tc.paddle_button_held = held
+	)
+	root.add_child(_paddle_btn)
+
+	_stand_up_btn = _make_action_button(ActionButton.Kind.STAND_UP, "STAND UP", Color(0.42, 1.0, 0.66), 72.0, ins, 0.0)
+	_stand_up_btn.tapped.connect(func() -> void:
 		if surfer != null:
 			surfer.trigger_stand_up()
 	)
 	root.add_child(_stand_up_btn)
+
+	_duck_btn = _make_action_button(ActionButton.Kind.DUCK_DIVE, "DUCK DIVE", Color(1.0, 0.76, 0.32), 44.0, ins, 176.0)
+	_duck_btn.tapped.connect(func() -> void:
+		if surfer != null:
+			surfer.duck_dive()
+	)
+	root.add_child(_duck_btn)
 
 	_skip_intro_btn = Button.new()
 	_skip_intro_btn.text = "SKIP INTRO ▶"
