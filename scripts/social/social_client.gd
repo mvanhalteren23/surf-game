@@ -36,6 +36,7 @@ const PRIZE_MILESTONES: Array[Dictionary] = [
 @export_group("Supabase Backend (Optional — Works Offline Until Configured)")
 @export var supabase_url: String = ""
 @export var supabase_publishable_key: String = ""
+## Public web build host used in share / friend-challenge links. (Crews now run on Supabase.)
 @export var api_base_url: String = "https://dawn-patrol-web.vercel.app"
 @export var player_id: String = ""
 @export var display_name: String = "Surfer"
@@ -55,11 +56,34 @@ var daily_records: Dictionary = {} # "YYYY-MM-DD" -> {attempts_used, free_used, 
 var unlocked_prizes: Array[String] = []
 var imported_friend_challenges: Array[Dictionary] = []
 
+# Supabase session (anonymous sign-in) — lets edge functions know who is submitting.
+var _access_token: String = ""
+var _refresh_token: String = ""
+var _token_expires_at: int = 0
+var _session_waiters: Array[Callable] = []
+var _session_pending: bool = false
+# Real daily leaderboard from the server (replaces the offline practice ladder when present).
+var online_daily_date: String = ""
+var online_daily_entries: Array[Dictionary] = []
+var online_today_best: int = 0
+
 
 func _ready() -> void:
 	_load_or_create_profile()
 	_load_daily_state()
 	current_date_key = get_utc_date_key()
+	if is_online_configured():
+		fetch_daily_swell()
+
+
+func is_online_configured() -> bool:
+	return not supabase_url.strip_edges().is_empty() and not supabase_publishable_key.strip_edges().is_empty()
+
+
+## True when today's leaderboard came from the server rather than the offline practice ladder.
+func has_online_leaderboard(date_key: String = "") -> bool:
+	var dk := date_key if not date_key.is_empty() else get_utc_date_key()
+	return online_daily_date == dk and not online_daily_entries.is_empty()
 
 
 func get_utc_date_key(unix_override: int = -1) -> String:
@@ -307,11 +331,18 @@ func get_daily_leaderboard(date_key: String = "") -> Dictionary:
 	var spot := SurfSpotConfig.get_daily_spot_for_seed(seed_val)
 	var rec := _get_or_init_day_record(dk, spot.spot_id)
 
+	var entries: Array[Dictionary] = []
+	var is_online := has_online_leaderboard(dk)
+	if is_online:
+		for e in online_daily_entries:
+			if bool(e.get("is_player", false)):
+				continue
+			entries.append(e.duplicate())
+
 	var rng := RandomNumberGenerator.new()
 	rng.seed = int((seed_val ^ 0x4D595DF4) & 0x7FFFFFFF)
-	var entries: Array[Dictionary] = []
 
-	# 14 deterministic seeded daily stranger scores across competitive tiers
+	# Offline practice ladder: 14 deterministic seeded scores across competitive tiers
 	var tier_floors := [11200, 9600, 8200, 7100, 6200, 5400, 4700, 4050, 3500, 3000, 2600, 2250, 1950, 1650]
 	var used_handles: Array[int] = []
 	for i in range(STRANGER_HANDLES.size()):
@@ -322,7 +353,7 @@ func get_daily_leaderboard(date_key: String = "") -> Dictionary:
 		used_handles[i] = used_handles[j]
 		used_handles[j] = tmp
 
-	for i in range(STRANGER_HANDLES.size()):
+	for i in range(0 if is_online else STRANGER_HANDLES.size()):
 		var base_sc: int = tier_floors[i]
 		var jitter := rng.randi_range(-180, 420)
 		var sc := maxi(1200, base_sc + jitter)
@@ -356,7 +387,7 @@ func get_daily_leaderboard(date_key: String = "") -> Dictionary:
 				entries.append(fcopy)
 
 	# Include local player's best score today
-	var my_score := int(rec.get("best_score", 0))
+	var my_score := maxi(int(rec.get("best_score", 0)), online_today_best if is_online else 0)
 	var my_heat := float(rec.get("best_heat", 0.0))
 	entries.append({
 		"name": display_name,
@@ -388,6 +419,7 @@ func get_daily_leaderboard(date_key: String = "") -> Dictionary:
 		"entries": entries,
 		"player_rank": player_rank,
 		"total_entries": entries.size(),
+		"is_online": is_online,
 	}
 
 
@@ -615,6 +647,7 @@ func _load_or_create_profile() -> void:
 		if parsed is Dictionary:
 			player_id = str(parsed.get("player_id", ""))
 			display_name = str(parsed.get("display_name", "Surfer"))
+			_refresh_token = str(parsed.get("sb_refresh_token", ""))
 			active_crew_code = str(parsed.get("crew_code", ""))
 			equipped_outfit = clampi(int(parsed.get("equipped_outfit", 0)), 0, 2)
 			equipped_board_type = clampi(int(parsed.get("equipped_board_type", 0)), 0, 2)
@@ -628,9 +661,8 @@ func _load_or_create_profile() -> void:
 
 
 func _save_profile() -> void:
-	var f := FileAccess.open(PROFILE_PATH, FileAccess.WRITE)
-	if f != null:
-		f.store_string(JSON.stringify({
+	_write_json_atomic(PROFILE_PATH, {
+			"sb_refresh_token": _refresh_token,
 			"player_id": player_id,
 			"display_name": display_name,
 			"crew_code": active_crew_code,
@@ -638,7 +670,21 @@ func _save_profile() -> void:
 			"equipped_board_type": equipped_board_type,
 			"equipped_board_skin": equipped_board_skin,
 			"equipped_crown": equipped_crown,
-		}))
+	})
+
+
+## Writes to a temp file then renames, so a phone killing the app mid-save can't corrupt progress.
+static func _write_json_atomic(path: String, data: Dictionary) -> void:
+	var tmp := path + ".tmp"
+	var f := FileAccess.open(tmp, FileAccess.WRITE)
+	if f == null:
+		push_warning("Could not save %s (%s)" % [path, error_string(FileAccess.get_open_error())])
+		return
+	f.store_string(JSON.stringify(data))
+	f.close()
+	var err := DirAccess.rename_absolute(ProjectSettings.globalize_path(tmp), ProjectSettings.globalize_path(path))
+	if err != OK:
+		push_warning("Could not finalize save %s (%s)" % [path, error_string(err)])
 
 
 func _load_daily_state() -> void:
@@ -666,29 +712,53 @@ func _load_daily_state() -> void:
 
 
 func _save_daily_state() -> void:
-	var f := FileAccess.open(DAILY_STATE_PATH, FileAccess.WRITE)
-	if f != null:
-		f.store_string(JSON.stringify({
+	_write_json_atomic(DAILY_STATE_PATH, {
 			"retry_tokens": retry_tokens,
 			"streak_days": streak_days,
 			"last_streak_date": last_streak_date,
 			"daily_records": daily_records,
 			"unlocked_prizes": unlocked_prizes,
 			"imported_friend_challenges": imported_friend_challenges,
-		}))
+	})
 
 
 func fetch_daily_swell() -> void:
-	if supabase_url.is_empty() or supabase_publishable_key.is_empty():
+	if not is_online_configured():
 		daily_loaded.emit(get_daily_challenge_summary())
 		return
 	_send_supabase_edge(HTTPClient.METHOD_GET, "/functions/v1/daily-challenge", {}, func(ok: bool, data: Dictionary) -> void:
 		if ok:
+			_apply_online_daily(data)
 			daily_loaded.emit(data)
+			daily_state_changed.emit(get_daily_challenge_summary())
 		else:
 			daily_loaded.emit(get_daily_challenge_summary())
 			request_failed.emit("/functions/v1/daily-challenge", str(data.get("error", "Offline")))
 	)
+
+
+func _apply_online_daily(data: Dictionary) -> void:
+	var dk := str(data.get("date", ""))
+	var server_seed := int(data.get("swellSeed", -1))
+	if not dk.is_empty() and server_seed >= 0 and server_seed != compute_daily_seed(dk):
+		push_warning("Daily seed mismatch with server (%d vs %d) — deploy the latest daily-challenge function" % [server_seed, compute_daily_seed(dk)])
+	var rows = data.get("dailyLeaderboard", [])
+	if not (rows is Array):
+		return
+	online_daily_entries.clear()
+	for r in rows:
+		if not (r is Dictionary):
+			continue
+		online_daily_entries.append({
+			"name": str(r.get("name", "Surfer")).left(16),
+			"score": maxi(0, int(r.get("score", 0))),
+			"heat": float(r.get("heat", 0.0)),
+			"is_friend": false,
+			"is_player": bool(r.get("isPlayer", false)),
+			"ghost_b64": str(r.get("ghostB64", "")),
+		})
+	online_daily_date = dk
+	online_today_best = maxi(0, int(data.get("todayBestScore", 0)))
 
 
 func _submit_to_supabase(score: int, heat_total: float, ghost_b64: String, attempt_source: String) -> void:
@@ -697,33 +767,41 @@ func _submit_to_supabase(score: int, heat_total: float, ghost_b64: String, attem
 		"heatTotal": heat_total,
 		"ghostB64": ghost_b64,
 		"attemptSource": attempt_source,
+		"displayName": display_name,
 	}, func(ok: bool, data: Dictionary) -> void:
-		if not ok:
+		if ok:
+			fetch_daily_swell()
+		else:
 			request_failed.emit("/functions/v1/submit-attempt", str(data.get("error", "Sync failed")))
 	)
 
 
 func create_crew(crew_name: String) -> void:
-	_send_json(HTTPClient.METHOD_POST, "/api/crews", {
+	if not is_online_configured():
+		request_failed.emit("crews", "Crews need the online backend — add your Supabase URL & key")
+		return
+	_send_supabase_edge(HTTPClient.METHOD_POST, "/functions/v1/crews", {
 		"name": crew_name,
-		"playerId": player_id,
 		"displayName": display_name,
 	}, func(ok: bool, data: Dictionary) -> void:
-		if ok:
+		if ok and not str(data.get("code", "")).is_empty():
 			active_crew_code = str(data.get("code", ""))
 			_save_profile()
 			crew_loaded.emit(data)
 		else:
-			request_failed.emit("/api/crews", str(data.get("error", "Create failed")))
+			request_failed.emit("crews", str(data.get("error", "Create failed")))
 	)
 
 
 func join_or_fetch_crew(code: String) -> void:
 	var clean := code.strip_edges().to_upper()
-	if clean.is_empty():
+	if clean.length() != 6:
+		request_failed.emit("crews", "Crew codes are 6 letters/numbers")
 		return
-	_send_json(HTTPClient.METHOD_POST, "/api/crews/%s" % clean, {
-		"playerId": player_id,
+	if not is_online_configured():
+		request_failed.emit("crews", "Crews need the online backend — add your Supabase URL & key")
+		return
+	_send_supabase_edge(HTTPClient.METHOD_POST, "/functions/v1/crews/%s" % clean, {
 		"displayName": display_name,
 	}, func(ok: bool, data: Dictionary) -> void:
 		if ok:
@@ -731,47 +809,108 @@ func join_or_fetch_crew(code: String) -> void:
 			_save_profile()
 			crew_loaded.emit(data)
 		else:
-			request_failed.emit("/api/crews/" + clean, str(data.get("error", "Crew not found")))
+			request_failed.emit("crews", str(data.get("error", "Crew not found")))
 	)
+
+
+# ---------- Supabase session (anonymous auth) ----------
+
+## Calls cb(ok) once a valid access token exists. Signs in anonymously on first use
+## (enable "Anonymous sign-ins" in Supabase Auth settings) and refreshes expired tokens.
+func _ensure_session(cb: Callable) -> void:
+	var now := int(Time.get_unix_time_from_system())
+	if not _access_token.is_empty() and _token_expires_at - 60 > now:
+		cb.call(true)
+		return
+	_session_waiters.append(cb)
+	if _session_pending:
+		return
+	_session_pending = true
+	var base := supabase_url.strip_edges().rstrip("/")
+	var url := base + "/auth/v1/signup"
+	var payload := {"data": {"display_name": display_name}}
+	if not _refresh_token.is_empty():
+		url = base + "/auth/v1/token?grant_type=refresh_token"
+		payload = {"refresh_token": _refresh_token}
+	_http(HTTPClient.METHOD_POST, url, PackedStringArray([
+		"Content-Type: application/json",
+		"apikey: " + supabase_publishable_key,
+	]), payload, func(ok: bool, data: Dictionary) -> void:
+		if ok and not str(data.get("access_token", "")).is_empty():
+			_store_session(data)
+			_finish_session_wait(true)
+		elif not _refresh_token.is_empty():
+			# Refresh token revoked/expired: start a fresh anonymous session.
+			_refresh_token = ""
+			_access_token = ""
+			_session_pending = false
+			var waiters := _session_waiters.duplicate()
+			_session_waiters.clear()
+			for w in waiters:
+				_ensure_session(w)
+		else:
+			_finish_session_wait(false)
+	)
+
+
+func _store_session(data: Dictionary) -> void:
+	_access_token = str(data.get("access_token", ""))
+	_refresh_token = str(data.get("refresh_token", _refresh_token))
+	var expires_in := int(data.get("expires_in", 3600))
+	_token_expires_at = int(Time.get_unix_time_from_system()) + maxi(120, expires_in)
+	_save_profile()
+
+
+func _finish_session_wait(ok: bool) -> void:
+	_session_pending = false
+	var waiters := _session_waiters.duplicate()
+	_session_waiters.clear()
+	for w in waiters:
+		w.call(ok)
 
 
 func _send_supabase_edge(method: int, path: String, payload: Dictionary, cb: Callable) -> void:
-	var http := HTTPRequest.new()
-	add_child(http)
-	http.timeout = 8.0
-	http.request_completed.connect(func(_res: int, code: int, _hdrs: PackedStringArray, body: PackedByteArray) -> void:
-		http.queue_free()
-		var txt := body.get_string_from_utf8()
-		var parsed = JSON.parse_string(txt)
-		var dict: Dictionary = parsed if parsed is Dictionary else {"raw": txt}
-		cb.call(code >= 200 and code < 300, dict)
+	if not is_online_configured():
+		cb.call(false, {"error": "Online backend not configured"})
+		return
+	_ensure_session(func(has_session: bool) -> void:
+		var bearer := _access_token if has_session else supabase_publishable_key
+		var url := supabase_url.strip_edges().rstrip("/") + path
+		_http(method, url, PackedStringArray([
+			"Content-Type: application/json",
+			"apikey: " + supabase_publishable_key,
+			"Authorization: Bearer " + bearer,
+		]), payload, func(ok: bool, data: Dictionary) -> void:
+			if not ok and has_session and str(data.get("_status", "")) == "401":
+				# Token was revoked server-side; drop it so the next call signs in again.
+				_access_token = ""
+				_token_expires_at = 0
+			cb.call(ok, data)
+		)
 	)
-	var url := supabase_url.rstrip("/") + path
-	var headers := PackedStringArray([
-		"Content-Type: application/json",
-		"apikey: " + supabase_publishable_key,
-		"Authorization: Bearer " + supabase_publishable_key,
-	])
-	var body_str := "" if method == HTTPClient.METHOD_GET else JSON.stringify(payload)
-	var err := http.request(url, headers, method, body_str)
-	if err != OK:
-		http.queue_free()
-		cb.call(false, {"error": "HTTP request error %d" % err})
 
 
-func _send_json(method: int, path: String, payload: Dictionary, cb: Callable) -> void:
+func _http(method: int, url: String, headers: PackedStringArray, payload: Dictionary, cb: Callable) -> void:
 	var http := HTTPRequest.new()
 	add_child(http)
-	http.timeout = 8.0
-	http.request_completed.connect(func(_res: int, code: int, _hdrs: PackedStringArray, body: PackedByteArray) -> void:
+	http.timeout = 10.0
+	http.request_completed.connect(func(res: int, code: int, _hdrs: PackedStringArray, body: PackedByteArray) -> void:
 		http.queue_free()
 		var txt := body.get_string_from_utf8()
-		var parsed = JSON.parse_string(txt)
-		var dict: Dictionary = parsed if parsed is Dictionary else {"raw": txt}
-		cb.call(code >= 200 and code < 300, dict)
+		var json := JSON.new()
+		var dict: Dictionary = {}
+		if json.parse(txt) == OK and json.data is Dictionary:
+			dict = json.data
+		else:
+			dict = {"raw": txt.left(300)}
+		if res != HTTPRequest.RESULT_SUCCESS:
+			dict["error"] = "Network error (%d) — check your connection" % res
+		elif code < 200 or code >= 300:
+			if not dict.has("error"):
+				dict["error"] = str(dict.get("msg", dict.get("message", "HTTP %d" % code)))
+		dict["_status"] = str(code)
+		cb.call(res == HTTPRequest.RESULT_SUCCESS and code >= 200 and code < 300, dict)
 	)
-	var url := api_base_url.rstrip("/") + path
-	var headers := PackedStringArray(["Content-Type: application/json"])
 	var body_str := "" if method == HTTPClient.METHOD_GET else JSON.stringify(payload)
 	var err := http.request(url, headers, method, body_str)
 	if err != OK:

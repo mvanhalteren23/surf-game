@@ -12,6 +12,23 @@ Playable high-skill greybox built for **Mac + Pixel 10 Pro** (Android/Vulkan) wi
    - **J / L / I / K** (or swipe right half while airborne): 360 spin, Alley-Oop, Tail Grab, Indy Grab.
    - **TUNE** button (top-right): Adjust peel speed, wave height, pump boost, rail grip, stall drag, and air gravity live.
 
+### Session loop
+- **Daily Missions** — 3 new goals every UTC day (same for every player). Progress shows under the Special Meter; finish all 3 for **+1 retry token**.
+- **XP & Levels** — every heat earns XP (score, heat total, PB bonus, missions). Titles go Grom → Local → Charger → Slab Hunter → Pro → Legend; every 5th level grants a retry token.
+- **Personal Bests** — tracked per break. The HUD shows your PB and flips to **★ PB PACE** when you're ahead.
+- **Results screen** — the heat now holds on the scorecard (XP bar, missions, PB delta) until you tap **SURF AGAIN**.
+- **Pause** — the **II** button, any open menu, or backgrounding the phone freezes the heat clock so a daily try is never burned.
+
+Progress is saved in `user://progression.json` (atomic writes, survives corrupt files).
+
+## Tests
+```bash
+godot --headless --script tests/run_smoke_tests.gd
+godot --headless --script tests/run_progression_tests.gd
+godot --headless --script tests/run_playtest_audit.gd
+godot --headless --script tests/run_stress_audit.gd
+```
+
 ## 2. Drop In ElevenLabs Pro Audio
 `AudioController` (`scripts/audio/audio_controller.gd`) is pre-wired in `scenes/main_greybox.tscn` and silently skips missing files until you add audio. Drop `.ogg` (or `.wav`) files into `assets/audio/sfx/` and `assets/audio/voice/` following `assets/audio/README.md`.
 

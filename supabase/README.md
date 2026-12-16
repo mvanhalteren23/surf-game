@@ -11,6 +11,18 @@ This directory contains the production PostgreSQL schema, Row-Level Security pol
 - **Weekly Median Score**: `public.weekly_median_scores` computes `percentile_cont(0.5)` across each player's daily best scores in an ISO week.
 - **Monthly Top-2 Weekly Scores & Prizes**: `public.monthly_top2_standings` sums each player's top 2 weekly median scores in the calendar month and unlocks skins/crowns in `public.player_unlocks`.
 
+## Edge Functions
+| Function | What it does |
+|---|---|
+| `daily-challenge` (GET) | Today's seed + spot, your tries/tokens, weekly median, monthly top-2, **today's real leaderboard** (top 25, ghosts for top 5) |
+| `submit-attempt` (POST) | Enforces the 3-try rules, saves the run + ghost, creates your profile/challenge row on first use |
+| `crews` (POST `/crews`, POST/GET `/crews/{CODE}`) | Create a crew with a 6-char code, join one, and fetch the crew's daily board + top 3 ghosts |
+
+Shared code lives in `functions/_shared/daily.ts`. The daily seed is computed with BigInt so it matches the Godot client exactly (plain JS numbers overflowed and picked a different spot).
+
+## Player Sign-In
+The game signs each phone in **anonymously** on first online call and keeps the refresh token in `user://player_profile.json`. In the Supabase dashboard: **Authentication → Sign In / Providers → enable "Allow anonymous sign-ins"**. A trigger (`20261215000001_profiles_on_signup.sql`) creates a profile row for every new user.
+
 ## Deploy to a New Supabase Project
 1. Create a Supabase project (e.g., `dawn-patrol`) and link it:
    ```bash
@@ -21,5 +33,6 @@ This directory contains the production PostgreSQL schema, Row-Level Security pol
    ```bash
    supabase functions deploy daily-challenge
    supabase functions deploy submit-attempt
+   supabase functions deploy crews
    ```
 3. In Godot (`scenes/main_greybox.tscn` → `SocialClient`), set `supabase_url` and `supabase_publishable_key`. Until configured, `SocialClient` runs the exact same 3-try/day, weekly median, monthly top-2, and prize-unlock rules offline in `user://daily_challenge_state.json`.

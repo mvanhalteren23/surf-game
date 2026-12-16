@@ -3,12 +3,7 @@
 // records the run + optional <20KB ghost replay, and awards milestone skins/crowns.
 
 import { createClient } from "jsr:@supabase/supabase-js@2";
-
-const CORS_HEADERS = {
-  "Access-Control-Allow-Origin": "*",
-  "Access-Control-Allow-Headers": "authorization, x-client-info, apikey, content-type",
-  "Content-Type": "application/json",
-};
+import { CORS_HEADERS, ensureChallenge, ensureProfile, utcToday } from "../_shared/daily.ts";
 
 Deno.serve(async (req) => {
   if (req.method === "OPTIONS") {
@@ -39,7 +34,12 @@ Deno.serve(async (req) => {
 
   const userId = userData.user.id;
   const admin = createClient(supabaseUrl, serviceKey);
-  const body = await req.json();
+  let body: Record<string, unknown>;
+  try {
+    body = await req.json();
+  } catch {
+    return new Response(JSON.stringify({ error: "Invalid JSON body" }), { status: 400, headers: CORS_HEADERS });
+  }
   const score = Math.max(0, Math.min(500000, Math.floor(Number(body.score ?? 0))));
   const heatTotal = Math.max(0, Math.min(20, Number(body.heatTotal ?? 0)));
   const attemptSource = String(body.attemptSource ?? "free");
@@ -52,7 +52,12 @@ Deno.serve(async (req) => {
     });
   }
 
-  const today = new Date().toISOString().slice(0, 10);
+  const today = utcToday();
+  // First submit of the day / first run for an anonymous player: make sure FK targets exist.
+  await Promise.all([
+    ensureChallenge(admin, today),
+    ensureProfile(admin, userId, typeof body.displayName === "string" ? body.displayName : undefined),
+  ]);
   const { data: existingAttempts } = await admin
     .from("daily_attempts")
     .select("attempt_number, attempt_source")

@@ -36,6 +36,13 @@ var _btn_crown: Button
 # Scorecard widgets
 var _scorecard_title: Label
 var _scorecard_body: Label
+var _scorecard_progress: Label
+var _scorecard_xp_bar: ProgressBar
+
+# Pause overlay
+var _pause_btn: Button
+var _pause_panel: PanelContainer
+var _pause_info: Label
 
 
 func _ready() -> void:
@@ -63,11 +70,67 @@ func _ready() -> void:
 		_refresh_daily_panel(social_client.get_daily_challenge_summary())
 	if _game_loop != null and _game_loop.has_signal("daily_scorecard_ready"):
 		_game_loop.daily_scorecard_ready.connect(show_post_run_scorecard)
+	if _game_loop != null and _game_loop.has_signal("pause_changed"):
+		_game_loop.pause_changed.connect(_on_pause_changed)
 
 
 func _process(_delta: float) -> void:
-	if _end_run_btn != null and _game_loop != null:
-		_end_run_btn.visible = _game_loop.is_daily_challenge_mode
+	if _game_loop == null:
+		return
+	if _end_run_btn != null:
+		_end_run_btn.visible = _game_loop.is_daily_challenge_mode and not _game_loop.awaiting_restart
+	var any_open := _any_panel_open()
+	if _game_loop.awaiting_restart:
+		# Leaving the results screen by any route (Surf Again, Close, starting a daily try) starts the next heat.
+		if not any_open:
+			_game_loop.continue_after_results()
+		return
+	# Any open menu freezes the heat clock; closing the last menu resumes surfing.
+	if _game_loop.is_paused() != any_open:
+		_game_loop.set_paused(any_open)
+
+
+func _any_panel_open() -> bool:
+	for p in [_scorecard_panel, _daily_panel, _crew_panel, _pause_panel]:
+		if p != null and p.visible:
+			return true
+	return false
+
+
+func _on_pause_changed(is_paused: bool) -> void:
+	# Paused from outside the HUD (phone backgrounded): show the pause menu so it's obvious.
+	if is_paused and not _any_panel_open() and _game_loop != null and not _game_loop.awaiting_restart:
+		_show_pause_menu()
+
+
+func _show_pause_menu() -> void:
+	if _pause_panel == null:
+		return
+	_daily_panel.visible = false
+	_crew_panel.visible = false
+	var lines: Array[String] = []
+	if _game_loop != null and _game_loop.progression != null:
+		var pr := _game_loop.progression
+		lines.append("LV %d %s  •  %d / %d XP" % [pr.level, pr.get_title(), pr.xp, Progression.xp_needed_for(pr.level)])
+		lines.append("")
+		lines.append("TODAY'S MISSIONS")
+		for m in pr.get_missions():
+			lines.append(_mission_row(m))
+		lines.append("")
+		lines.append("Personal best here: %d pts" % pr.get_pb(_game_loop.current_spot.spot_id))
+	_pause_info.text = "\n".join(lines)
+	_pause_panel.visible = true
+
+
+func _mission_row(m: Dictionary) -> String:
+	var mark := "✔" if bool(m.get("done", false)) else "•"
+	var prog := ""
+	if not bool(m.get("done", false)):
+		if str(m.get("stat", "")) == "barrel_sec" or str(m.get("stat", "")) == "wave_score":
+			prog = "  (best %.1f)" % float(m.get("progress", 0.0))
+		elif float(m.get("target", 1.0)) > 1.0:
+			prog = "  (%d/%d)" % [int(m.get("progress", 0.0)), int(m.get("target", 1.0))]
+	return "%s %s%s" % [mark, str(m.get("label", "")), prog]
 
 
 func _build_ui() -> void:
@@ -87,7 +150,7 @@ func _build_ui() -> void:
 
 	var bar := HBoxContainer.new()
 	bar.set_anchors_preset(Control.PRESET_BOTTOM_RIGHT)
-	bar.offset_left = -(right_pad + 476.0)
+	bar.offset_left = -(right_pad + 492.0)
 	bar.offset_right = -right_pad
 	bar.offset_top = -(bot_pad + 52.0)
 	bar.offset_bottom = -bot_pad
@@ -95,12 +158,26 @@ func _build_ui() -> void:
 	bar.add_theme_constant_override("separation", 6)
 	root.add_child(bar)
 
+	_pause_btn = Button.new()
+	_pause_btn.text = "II"
+	_pause_btn.tooltip_text = "Pause"
+	_pause_btn.custom_minimum_size = Vector2(52, 48)
+	_pause_btn.add_theme_font_size_override("font_size", 16)
+	_pause_btn.pressed.connect(func() -> void:
+		if _pause_panel.visible:
+			_pause_panel.visible = false
+		elif _game_loop != null and not _game_loop.awaiting_restart:
+			_show_pause_menu()
+	)
+	bar.add_child(_pause_btn)
+
 	var daily_btn := Button.new()
 	daily_btn.text = "DAILY"
 	daily_btn.modulate = Color(1.0, 0.90, 0.42)
-	daily_btn.custom_minimum_size = Vector2(104, 48)
+	daily_btn.custom_minimum_size = Vector2(88, 48)
 	daily_btn.add_theme_font_size_override("font_size", 14)
 	daily_btn.pressed.connect(func() -> void:
+		_pause_panel.visible = false
 		_crew_panel.visible = false
 		_scorecard_panel.visible = false
 		_daily_panel.visible = not _daily_panel.visible
@@ -123,14 +200,14 @@ func _build_ui() -> void:
 
 	var share_btn := Button.new()
 	share_btn.text = "SHARE"
-	share_btn.custom_minimum_size = Vector2(92, 48)
+	share_btn.custom_minimum_size = Vector2(76, 48)
 	share_btn.add_theme_font_size_override("font_size", 14)
 	share_btn.pressed.connect(_on_share_run)
 	bar.add_child(share_btn)
 
 	var wipeout_btn := Button.new()
 	wipeout_btn.text = "WIPEOUT"
-	wipeout_btn.custom_minimum_size = Vector2(84, 48)
+	wipeout_btn.custom_minimum_size = Vector2(76, 48)
 	wipeout_btn.add_theme_font_size_override("font_size", 14)
 	wipeout_btn.pressed.connect(_on_share_wipeout)
 	bar.add_child(wipeout_btn)
@@ -140,6 +217,7 @@ func _build_ui() -> void:
 	crew_btn.custom_minimum_size = Vector2(68, 48)
 	crew_btn.add_theme_font_size_override("font_size", 14)
 	crew_btn.pressed.connect(func() -> void:
+		_pause_panel.visible = false
 		_daily_panel.visible = false
 		_scorecard_panel.visible = false
 		_crew_panel.visible = not _crew_panel.visible
@@ -149,6 +227,60 @@ func _build_ui() -> void:
 	_build_daily_panel(root)
 	_build_crew_panel(root)
 	_build_scorecard_panel(root)
+	_build_pause_panel(root)
+
+
+func _build_pause_panel(root: Control) -> void:
+	_pause_panel = PanelContainer.new()
+	_pause_panel.visible = false
+	_pause_panel.set_anchors_preset(Control.PRESET_CENTER)
+	_pause_panel.offset_left = -230
+	_pause_panel.offset_right = 230
+	_pause_panel.offset_top = -190
+	_pause_panel.offset_bottom = 190
+	_pause_panel.add_theme_stylebox_override("panel", _make_panel_bg())
+	root.add_child(_pause_panel)
+
+	var vbox := VBoxContainer.new()
+	vbox.add_theme_constant_override("separation", 10)
+	_pause_panel.add_child(vbox)
+
+	var title := Label.new()
+	title.text = "PAUSED"
+	title.add_theme_font_size_override("font_size", 20)
+	title.add_theme_color_override("font_color", Color(0.70, 0.94, 1.0))
+	vbox.add_child(title)
+
+	_pause_info = Label.new()
+	_pause_info.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	_pause_info.add_theme_font_size_override("font_size", 14)
+	_pause_info.size_flags_vertical = Control.SIZE_EXPAND_FILL
+	vbox.add_child(_pause_info)
+
+	var row := HBoxContainer.new()
+	row.add_theme_constant_override("separation", 8)
+	var resume := Button.new()
+	resume.text = "RESUME"
+	resume.custom_minimum_size = Vector2(0, 46)
+	resume.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	resume.pressed.connect(func() -> void: _pause_panel.visible = false)
+	row.add_child(resume)
+
+	var restart := Button.new()
+	restart.text = "RESTART HEAT"
+	restart.custom_minimum_size = Vector2(0, 46)
+	restart.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	restart.pressed.connect(func() -> void:
+		_pause_panel.visible = false
+		if _game_loop != null:
+			# A daily try can't be restarted for free; finish it so it is scored instead.
+			if _game_loop.is_daily_challenge_mode:
+				_game_loop.finish_heat_early()
+			else:
+				_game_loop.start_new_heat()
+	)
+	row.add_child(restart)
+	vbox.add_child(row)
 
 
 func _build_daily_panel(root: Control) -> void:
@@ -277,7 +409,8 @@ func _build_daily_panel(root: Control) -> void:
 	vbox.add_child(_btn_free_try)
 
 	_btn_ad_try = Button.new()
-	_btn_ad_try.text = "WATCH AD FOR +1 RETRY (MAX 1/DAY)"
+	_btn_ad_try.text = "BONUS RETRY (MAX 1/DAY)"
+	_btn_ad_try.tooltip_text = "Will be a rewarded ad once an ad SDK is added."
 	_btn_ad_try.custom_minimum_size = Vector2(0, 38)
 	_btn_ad_try.pressed.connect(func() -> void: _launch_daily("rewarded_ad"))
 	vbox.add_child(_btn_ad_try)
@@ -299,6 +432,8 @@ func _build_daily_panel(root: Control) -> void:
 			social_client.grant_retry_tokens(3)
 			_daily_status_label.text = "Added 3 retry tokens (prototype IAP grant)."
 	)
+	# Prototype-only: there is no store yet, so free tokens are limited to debug builds.
+	buy_tok.visible = OS.is_debug_build()
 	tok_row.add_child(buy_tok)
 	vbox.add_child(tok_row)
 
@@ -320,8 +455,8 @@ func _build_scorecard_panel(root: Control) -> void:
 	_scorecard_panel.set_anchors_preset(Control.PRESET_CENTER)
 	_scorecard_panel.offset_left = -255
 	_scorecard_panel.offset_right = 255
-	_scorecard_panel.offset_top = -185
-	_scorecard_panel.offset_bottom = 185
+	_scorecard_panel.offset_top = -255
+	_scorecard_panel.offset_bottom = 255
 	_scorecard_panel.add_theme_stylebox_override("panel", _make_panel_bg())
 	root.add_child(_scorecard_panel)
 
@@ -339,6 +474,19 @@ func _build_scorecard_panel(root: Control) -> void:
 	_scorecard_body.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 	_scorecard_body.add_theme_font_size_override("font_size", 14)
 	vbox.add_child(_scorecard_body)
+
+	_scorecard_xp_bar = ProgressBar.new()
+	_scorecard_xp_bar.min_value = 0.0
+	_scorecard_xp_bar.max_value = 100.0
+	_scorecard_xp_bar.show_percentage = false
+	_scorecard_xp_bar.custom_minimum_size = Vector2(0, 10)
+	vbox.add_child(_scorecard_xp_bar)
+
+	_scorecard_progress = Label.new()
+	_scorecard_progress.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	_scorecard_progress.add_theme_font_size_override("font_size", 13)
+	_scorecard_progress.add_theme_color_override("font_color", Color(0.78, 0.96, 0.84))
+	vbox.add_child(_scorecard_progress)
 
 	var btn_row := HBoxContainer.new()
 	btn_row.add_theme_constant_override("separation", 8)
@@ -362,7 +510,14 @@ func _build_scorecard_panel(root: Control) -> void:
 
 	var close_btn := Button.new()
 	close_btn.text = "SURF AGAIN"
-	close_btn.pressed.connect(func() -> void: _scorecard_panel.visible = false)
+	close_btn.custom_minimum_size = Vector2(0, 50)
+	close_btn.add_theme_font_size_override("font_size", 18)
+	close_btn.modulate = Color(0.55, 1.0, 0.72)
+	close_btn.pressed.connect(func() -> void:
+		_scorecard_panel.visible = false
+		if _game_loop != null:
+			_game_loop.continue_after_results()
+	)
 	vbox.add_child(close_btn)
 
 
@@ -391,9 +546,46 @@ func show_post_run_scorecard(report: Dictionary) -> void:
 	elif rank == 1:
 		target_txt = "DAILY LEADER! Defend your #1 spot!"
 
-	_scorecard_body.text = "Area: %s\nScore: %d pts  |  WSL Heat: %.2f / 20\nDaily Rank: %s\nBest Combo: %dx (%d pts)  |  Longest Tube: %.1fs\n%s" % [
-		spot_name, sc, ht, rank_txt, combo_c, combo_s, barrel_s, target_txt
+	var pr: Dictionary = report.get("progression", {})
+	var pb_txt := ""
+	if not pr.is_empty():
+		if bool(pr.get("is_pb", false)) and sc > 0:
+			pb_txt = "  NEW PERSONAL BEST!" + ((" (+%d)" % (sc - int(pr.get("prev_pb", 0)))) if int(pr.get("prev_pb", 0)) > 0 else "")
+		else:
+			pb_txt = "  (PB %d, %d to go)" % [int(pr.get("pb", 0)), maxi(0, int(pr.get("pb", 0)) - sc)]
+	if pb_txt.begins_with("  NEW"):
+		_scorecard_title.text += "  ★ PB"
+
+	_scorecard_body.text = "Area: %s\nScore: %d pts%s\nWSL Heat: %.2f / 20  |  Daily Rank: %s\nBest Combo: %dx (%d pts)  |  Longest Tube: %.1fs\n%s" % [
+		spot_name, sc, pb_txt, ht, rank_txt, combo_c, combo_s, barrel_s, target_txt
 	]
+
+	if not pr.is_empty():
+		var need := maxi(1, int(pr.get("xp_for_next", 1)))
+		_scorecard_xp_bar.visible = true
+		_scorecard_xp_bar.value = 100.0 * float(pr.get("xp_into_level", 0)) / float(need)
+		var lines: Array[String] = []
+		var lvl_line := "+%d XP  •  LV %d %s  (%d / %d)" % [int(pr.get("xp_earned", 0)), int(pr.get("level", 1)), str(pr.get("title", "")), int(pr.get("xp_into_level", 0)), need]
+		if bool(pr.get("leveled_up", false)):
+			lvl_line = "LEVEL UP!  " + lvl_line
+		lines.append(lvl_line)
+		var missions: Array = pr.get("missions", [])
+		var done := 0
+		for m in missions:
+			if bool(m.get("done", false)):
+				done += 1
+		lines.append("DAILY MISSIONS %d/3%s" % [done, "  — +1 retry token earned!" if done == 3 else "  — finish all 3 for a retry token"])
+		for m in missions:
+			lines.append("  " + _mission_row(m))
+		_scorecard_progress.text = "\n".join(lines)
+	else:
+		_scorecard_xp_bar.visible = false
+		_scorecard_progress.text = ""
+
+	_daily_panel.visible = false
+	_crew_panel.visible = false
+	if _pause_panel != null:
+		_pause_panel.visible = false
 	_scorecard_panel.visible = is_daily or sc > 0
 
 
@@ -507,7 +699,8 @@ func _refresh_daily_panel(s: Dictionary) -> void:
 	if _daily_lb_label != null:
 		var lb := social_client.get_daily_leaderboard(str(s.get("date", "")))
 		var entries: Array = lb.get("entries", [])
-		var rows: Array[String] = ["TODAY'S LEADERBOARD (RANK %s):" % (("#%d" % int(lb.get("player_rank", 0))) if int(lb.get("player_rank", 0)) > 0 else "UNRANKED")]
+		var board_name := "TODAY'S LEADERBOARD" if bool(lb.get("is_online", false)) else "PRACTICE LADDER (OFFLINE)"
+		var rows: Array[String] = ["%s (RANK %s):" % [board_name, ("#%d" % int(lb.get("player_rank", 0))) if int(lb.get("player_rank", 0)) > 0 else "UNRANKED"]]
 		var max_rows := mini(entries.size(), 6)
 		var included_player := false
 		for i in range(max_rows):
@@ -561,7 +754,7 @@ func _on_copy_friend_challenge() -> void:
 	var ht := surfer.heat_total if surfer != null else 0.0
 	var ghost_b64 := ""
 	if _game_loop != null and _game_loop.ghost_recorder != null:
-		ghost_b64 = _game_loop.ghost_recorder.load_local_best()
+		ghost_b64 = _game_loop.ghost_recorder.load_local_best(_game_loop.get_best_ghost_path())
 	var url := social_client.build_friend_challenge_url(sc, ht, ghost_b64, str(summary.get("date", "")))
 	DisplayServer.clipboard_set("Beat my %d pts on %s in Dawn Patrol! %s" % [sc, str(summary.get("spot_name", "Today's Swell")), url])
 	if tuner_hud != null:
@@ -597,17 +790,20 @@ func _on_share_wipeout() -> void:
 func _on_crew_loaded(data: Dictionary) -> void:
 	var code := str(data.get("code", ""))
 	var cname := str(data.get("name", "Surf Crew"))
-	_crew_status_label.text = "Crew: %s  |  Invite Code: %s" % [cname, code]
+	_crew_status_label.text = "Crew: %s  |  Invite Code: %s  |  %d surfer(s)" % [cname, code, int(data.get("members", 1))]
 	var lines: Array[String] = []
 	var daily: Array = data.get("dailyLeaderboard", [])
 	for i in range(mini(daily.size(), 5)):
 		var row: Dictionary = daily[i]
-		lines.append("#%d  %s — %.2f / 20" % [i + 1, str(row.get("name", "Surfer")), float(row.get("score", 0)) / 1000.0])
+		lines.append("#%d  %s — %d pts (%.2f / 20)" % [i + 1, str(row.get("name", "Surfer")), int(row.get("score", 0)), float(row.get("heat", 0.0))])
 	_board_label.text = "\n".join(lines) if not lines.is_empty() else "No runs posted in this Crew yet today."
 	var ghosts: Array = data.get("topGhosts", [])
 	if multi_ghost != null and not ghosts.is_empty():
 		multi_ghost.play_crew_ghosts(ghosts)
 
 
-func _on_request_failed(_endpoint: String, msg: String) -> void:
-	_crew_status_label.text = "Offline / Supabase not configured yet (%s)" % msg
+func _on_request_failed(endpoint: String, msg: String) -> void:
+	if endpoint == "crews":
+		_crew_status_label.text = msg
+	elif _daily_status_label != null and _daily_panel.visible:
+		_daily_status_label.text = "Offline — scores saved on this phone (%s)" % msg

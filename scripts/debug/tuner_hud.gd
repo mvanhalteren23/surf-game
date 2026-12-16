@@ -33,6 +33,8 @@ var _combo_label: Label
 var _combo_timer_bar: ProgressBar
 var _mist_edges: Array[ColorRect] = []
 var _banner_timer: float = 0.0
+var _mission_label: Label
+var _mission_refresh: float = 0.0
 var _last_chase_target_name: String = ""
 var _last_chase_target_score: int = 0
 var _passed_all_announced: bool = false
@@ -62,6 +64,12 @@ func _process(delta: float) -> void:
 		if _banner_timer <= 0.0:
 			_banner_label.text = ""
 
+	if _game_loop != null and _mission_label != null:
+		_mission_refresh -= delta
+		if _mission_refresh <= 0.0:
+			_mission_refresh = 0.25
+			_mission_label.text = _game_loop.progression.get_hud_line() if _game_loop.progression != null else ""
+
 	if _game_loop != null:
 		var rem := int(ceilf(_game_loop.time_remaining))
 		var mins := rem / 60
@@ -71,7 +79,15 @@ func _process(delta: float) -> void:
 	if surfer != null:
 		var state_name: String = SurferController.State.keys()[surfer.state]
 		var board_name: String = SurferController.BoardType.keys()[surfer.board_type]
-		_heat_label.text = "SCORE: %d  |  HEAT: %.2f/20" % [surfer.total_score, surfer.heat_total]
+		var pb := 0
+		if _game_loop != null and _game_loop.progression != null:
+			pb = _game_loop.progression.get_pb(_game_loop.current_spot.spot_id)
+		if pb > 0 and surfer.total_score > pb:
+			_heat_label.text = "SCORE: %d  ★ PB PACE  |  HEAT: %.2f/20" % [surfer.total_score, surfer.heat_total]
+		elif pb > 0:
+			_heat_label.text = "SCORE: %d / PB %d  |  HEAT: %.2f/20" % [surfer.total_score, pb, surfer.heat_total]
+		else:
+			_heat_label.text = "SCORE: %d  |  HEAT: %.2f/20" % [surfer.total_score, surfer.heat_total]
 		_waves_label.text = "TOP 2: %.2f + %.2f  |  LIVE: %.1f  |  FLOW: %.1fx" % [
 			surfer.best_waves[0],
 			surfer.best_waves[1],
@@ -378,6 +394,8 @@ func _build_ui() -> void:
 	left_box.add_child(_rival_label)
 	left_box.add_child(_special_label)
 	left_box.add_child(_special_bar)
+	_mission_label = _make_label("", 13, Color(0.62, 1.0, 0.70))
+	left_box.add_child(_mission_label)
 
 	_banner_label = _make_label("", 24, Color.WHITE)
 	_banner_label.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
