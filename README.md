@@ -8,7 +8,7 @@ Playable high-skill greybox built for **Mac + Pixel 10 Pro** (Android/Vulkan) wi
 3. Press **Play (F5)** to ride immediately:
    - **W / S / A / D** (or drag left half of screen): Point the board — up/down the face, down the line, or back toward the curl for cutbacks. Pump rhythmically between the lower transition and steep upper wall to build speed.
    - Angle the board down the line on steep drops to avoid pearling.
-   - **Space** (or hold right half): Stall into the hollow barrel. **C** cycles the tube camera.
+   - **Space** (or hold right half): Stall into the hollow barrel. **R / F**: lean forward / back.
    - **J / L / I / K** (or swipe right half while airborne): 360 spin, Alley-Oop, Tail Grab, Indy Grab.
    - **TUNE** button (top-right): Adjust peel speed, wave height, pump boost, rail grip, stall drag, and air gravity live.
 
@@ -17,7 +17,14 @@ Playable high-skill greybox built for **Mac + Pixel 10 Pro** (Android/Vulkan) wi
 - **STAND UP button** (during the drop): the ring is a timing gauge. Tap when the white dot is in the green window ("NOW!") for a clean, critical pop-up.
 - **DUCK DIVE button** pops up when chop is coming (or swipe down).
 - Left thumb steers (a faint STEER stick shows where); right-side swipes still do tricks, and tapping/holding anywhere on the right still paddles.
-- **Steering is screen-relative**: push the stick where you want the board to point *on screen* (it adapts to any camera, including the tube cams). The stick has a short 72 px throw and a response curve, so a light push already turns.
+
+### Start menu
+- The game opens on a title screen: your level and today's missions, **PICK A BREAK** (Dawn Reef, Emerald Point, Sunset Slab, with your PB on each), **PADDLE OUT**, **DAILY WAVE**, and **HOW TO RIDE**.
+- Pause (**II**) → **MAIN MENU** returns to it (a daily try is finished and scored instead).
+
+### Two-thumb riding
+- **Left thumb points the board.** Push where you want it to go on screen: down the line, up the face, or pull back toward the curl for a cutback. Full stick = sharp turn. The stick has a short 72 px throw and a response curve, so a light push already turns.
+- **Right thumb is your weight.** Slide up to lean forward for speed; slide down to lean back to slow down and stall (that's how you let the lip pitch over you for a tube). Holding still is neutral. A quick flick up at the lip still launches an air, and swipes in the air are tricks. Keyboard: **R** / **F** lean forward / back, **Space** stalls.
 
 ### Carving, cutbacks & snaps
 - The board has a real heading. Full stick turns it fast (about 4.6 rad/s at speed); a light touch holds a gentle angle; letting go trims back down the line.
@@ -27,9 +34,9 @@ Playable high-skill greybox built for **Mac + Pixel 10 Pro** (Android/Vulkan) wi
 - Sharp turns bleed some speed. Cranking a hard turn while slow (under ~7 m/s) bogs the rail and can catch it; at speed with weight on the tail, the fins release into a drift instead.
 
 ### Getting barreled
-- When the section starts to throw, the prompt says **TUBE FORMING** — hold the right side to stall and let the lip pitch over you.
-- Inside, the **TUBE CAM** button (or **C** on keyboard) cycles: **FRONT** (deeper in the barrel looking back at you, the classic tube shot), **POV** (first person out the tube) and **CHASE** (the normal follow cam).
-- Paddling is a procedural overhand crawl on the Mixamo rig (`SurferRig._pose_prone_procedural`): each tap plays one quick arm stroke, holding windmills both arms.
+- When the section starts to throw, the prompt says **TUBE FORMING** — lean back on the right thumb to stall and let the lip pitch over you.
+- Inside, the camera sits **behind you, locked on the tube's centre line**, looking out the mouth. It doesn't chase you around the wall, and in the tube the stick uses fixed directions (up = up the wall toward the lip), so the controls never flip.
+- **Tube balance**: the barrel keeps shoving you up toward the lip or down into the foam ball. A needle on the left shows it — keep it in the green with the left thumb (push opposite to the drift). It's an unstable balance that gets harder the longer you stay in (full difficulty ~3 s, and still climbing), the green band shrinks, and pinning the needle at the edge bucks you off (**LOST BALANCE**). Longer holds score more. The turbulence is seeded from the swell, so it's deterministic and ghost-safe.
 
 ### Session loop
 - **Daily Missions** — 3 new goals every UTC day (same for every player). Progress shows under the Special Meter; finish all 3 for **+1 retry token**.

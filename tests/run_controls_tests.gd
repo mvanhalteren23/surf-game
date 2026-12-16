@@ -25,6 +25,7 @@ func _process(_delta: float) -> bool:
 	_test_scene_buttons_and_stroke()
 	_test_wave_sampler()
 	_test_carving_and_tube_cam()
+	_test_lean_tube_balance_and_menu()
 	if _failures.is_empty():
 		print("=== ALL TESTS PASSED ===")
 		quit(0)
@@ -271,12 +272,163 @@ func _test_carving_and_tube_cam() -> void:
 	_assert(max_h > 2.0, "Pulling back swings the board toward the curl (max heading %.2f rad)" % max_h)
 	_assert(String(got["id"]).contains("CUTBACK"), "A pulled-back carve scores as a cutback (got '%s')" % got["id"])
 
-	# Tube cam: cycling and blend.
-	var names: Array[String] = []
-	for _i in range(3):
-		names.append(cam.cycle_tube_cam())
-	_assert(names.size() == 3 and names[0] != names[1] and names[1] != names[2] and names[2] == "FRONT",
-		"Tube cam cycles POV -> CHASE -> FRONT (%s)" % ", ".join(names))
 	_assert(cam.get_tube_cam_blend() < 0.05 or surfer.state == SurferController.State.BARREL,
 		"Tube cam stays off outside the barrel")
+	inst.queue_free()
+
+
+func _setup_open_face(loop: GameLoop, wave: WaveSurface, surfer: SurferController, spot_id: String = "DAWN_REEF") -> void:
+	loop.apply_surf_spot(spot_id, false)
+	wave.set_wave_build(1.0)
+	wave.reset_time()
+	(loop.get_node("HazardManager") as HazardManager).enabled = false
+	surfer.state = SurferController.State.CARVE
+	surfer.trick_system.reset_wave()
+	surfer.trick_system.w_stood_up = true
+	surfer.wave_z = wave.get_break_z() + 10.0
+	surfer.wave_s = 0.45
+	surfer.speed_z = wave.peel_speed * 0.95
+	surfer.s_vel = 0.0
+	surfer.carve_heading = 0.0
+
+
+## Stall into the barrel (lean back on the right thumb). Returns true once inside.
+func _stall_into_barrel(wave: WaveSurface, surfer: SurferController, cam: SurfCamera, touch: TouchControls) -> bool:
+	for _i in range(300):
+		if surfer.state == SurferController.State.BARREL:
+			return true
+		if surfer.state != SurferController.State.CARVE:
+			return false
+		touch.is_stalling = false
+		touch.lean_input = -1.0
+		touch.steer_input = Vector2(0.0, 0.0)
+		_tick_all(wave, surfer, cam)
+	return surfer.state == SurferController.State.BARREL
+
+
+func _test_lean_tube_balance_and_menu() -> void:
+	var packed := load("res://scenes/main_greybox.tscn") as PackedScene
+	var inst := packed.instantiate()
+	root.add_child(inst)
+	var loop := inst as GameLoop
+	var wave := inst.get_node("WaveSurface") as WaveSurface
+	var surfer := inst.get_node("SurferController") as SurferController
+	var cam := inst.get_node("SurfCamera") as SurfCamera
+	var touch := inst.get_node("TouchLayer/TouchControls") as TouchControls
+	surfer.screen_relative_steering = false
+	touch.steer_input = Vector2.ZERO
+
+	# --- Right thumb lean: forward = faster, back = slower --------------------------------
+	var speeds := {}
+	for lean in [1.0, 0.0, -1.0]:
+		_setup_open_face(loop, wave, surfer)
+		touch.is_stalling = false
+		touch.lean_input = lean
+		for _i in range(90):
+			_tick_all(wave, surfer, cam)
+		speeds[lean] = surfer.speed_z
+	touch.lean_input = 0.0
+	_assert(touch.lean_mode, "Right thumb is in lean mode while riding")
+	_assert(speeds[1.0] > speeds[0.0] + 0.4, "Leaning forward builds speed (%.1f vs %.1f m/s)" % [speeds[1.0], speeds[0.0]])
+	_assert(speeds[-1.0] < speeds[0.0] - 1.0, "Leaning back slows / stalls (%.1f vs %.1f m/s)" % [speeds[-1.0], speeds[0.0]])
+
+	# Touch input: a slow vertical drag on the right half sets lean, not a trick swipe.
+	var tc := TouchControls.new()
+	tc.lean_mode = true
+	tc._right_touch_id = 0
+	tc._right_origin = Vector2(1000, 400)
+	tc._right_current = Vector2(1000, 400 - tc.lean_radius)
+	tc._update_lean_from_drag()
+	var up_lean := tc.lean_input
+	tc._right_current = Vector2(1000, 400 + tc.lean_radius * 0.5)
+	tc._update_lean_from_drag()
+	_assert(up_lean > 0.95 and tc.lean_input < -0.4, "Right-thumb drag maps up = forward (%.2f), down = back (%.2f)" % [up_lean, tc.lean_input])
+	tc.free()
+
+	# --- Tube: camera locked behind on the tube centre line -------------------------------
+	_setup_open_face(loop, wave, surfer)
+	var in_tube := _stall_into_barrel(wave, surfer, cam, touch)
+	_assert(in_tube, "Leaning back stalls the rider into the barrel")
+	if in_tube:
+		touch.lean_input = 0.0
+		var expect := cam.get_tube_center(surfer.wave_z - cam.tube_cam_back_z)
+		var s_before := surfer.wave_s
+		surfer.wave_s = clampf(s_before + 0.12, 0.14, 0.72)
+		var expect_moved := cam.get_tube_center(surfer.wave_z - cam.tube_cam_back_z)
+		surfer.wave_s = s_before
+		_assert(expect.distance_to(expect_moved) < 0.001, "Tube cam target ignores where the rider sits on the wall (locked to tube centre)")
+		for _i in range(40):
+			touch.steer_input = Vector2(0.0, clampf(-surfer.tube_balance * 1.6 - surfer.tube_balance_vel * 0.5, -1.0, 1.0))
+			_tick_all(wave, surfer, cam)
+		if surfer.state == SurferController.State.BARREL:
+			var dz := surfer.global_position.z - cam.global_position.z
+			_assert(dz > 1.5, "Tube cam sits behind the rider (%.1f m back)" % dz)
+			var center_now := cam.get_tube_center(surfer.wave_z - cam.tube_cam_back_z)
+			_assert(cam.global_position.distance_to(center_now) < 1.2, "Tube cam is on the tube centre line (%.2f m off)" % cam.global_position.distance_to(center_now))
+
+	# --- Tube balance: hands-off loses it; balancing survives; it gets harder ------------
+	var hands_off_reason := [""]
+	var cb := func(r: String) -> void: hands_off_reason[0] = r
+	surfer.wipeout_occurred.connect(cb)
+	_setup_open_face(loop, wave, surfer)
+	var ok := _stall_into_barrel(wave, surfer, cam, touch)
+	var survived_hands_off := 0
+	if ok:
+		touch.lean_input = 0.0
+		touch.steer_input = Vector2.ZERO
+		for _i in range(600):
+			if surfer.state != SurferController.State.BARREL:
+				break
+			survived_hands_off += 1
+			_tick_all(wave, surfer, cam)
+	_assert(ok and hands_off_reason[0] != "" and survived_hands_off < 600,
+		"Ignoring the balance needle gets you bucked (%s after %.1fs)" % [hands_off_reason[0], survived_hands_off / 60.0])
+
+	_setup_open_face(loop, wave, surfer)
+	ok = _stall_into_barrel(wave, surfer, cam, touch)
+	var balanced_ticks := 0
+	var diff_early := 0.0
+	var diff_late := 0.0
+	var trace_a: Array[float] = []
+	if ok:
+		touch.lean_input = -0.2
+		for i in range(240):
+			if surfer.state != SurferController.State.BARREL:
+				break
+			touch.steer_input = Vector2(0.0, clampf(-surfer.tube_balance * 1.6 - surfer.tube_balance_vel * 0.5, -1.0, 1.0))
+			_tick_all(wave, surfer, cam)
+			balanced_ticks += 1
+			trace_a.append(surfer.tube_balance)
+			if i == 30:
+				diff_early = surfer.tube_balance_difficulty
+			diff_late = surfer.tube_balance_difficulty
+	touch.lean_input = 0.0
+	_assert(balanced_ticks > survived_hands_off + 30, "Countering the needle keeps you in much longer (%.1fs vs %.1fs)" % [balanced_ticks / 60.0, survived_hands_off / 60.0])
+	_assert(diff_late > diff_early + 0.2, "Tube gets harder the longer you stay (%.2f -> %.2f)" % [diff_early, diff_late])
+
+	# Determinism: same swell, same inputs -> identical balance trace (ghost-safe, no randf).
+	_setup_open_face(loop, wave, surfer)
+	ok = _stall_into_barrel(wave, surfer, cam, touch)
+	var same := ok
+	if ok:
+		touch.lean_input = -0.2
+		for i in range(mini(120, trace_a.size())):
+			if surfer.state != SurferController.State.BARREL:
+				same = false
+				break
+			touch.steer_input = Vector2(0.0, clampf(-surfer.tube_balance * 1.6 - surfer.tube_balance_vel * 0.5, -1.0, 1.0))
+			_tick_all(wave, surfer, cam)
+			if absf(surfer.tube_balance - trace_a[i]) > 1e-5:
+				same = false
+				break
+	touch.lean_input = 0.0
+	_assert(same, "Tube balance is deterministic for the same swell and inputs")
+	surfer.wipeout_occurred.disconnect(cb)
+
+	# --- Start menu ------------------------------------------------------------------
+	loop.show_start_menu()
+	_assert(loop.in_start_menu and loop.start_menu != null and loop.start_menu.visible and paused, "Start menu opens and pauses gameplay")
+	loop.start_menu.surf_pressed.emit("EMERALD_POINT")
+	_assert(not loop.in_start_menu and not loop.start_menu.visible and not paused, "PADDLE OUT closes the menu and resumes")
+	_assert(loop.current_spot.spot_id == "EMERALD_POINT", "Picked break is loaded (%s)" % loop.current_spot.spot_id)
 	inst.queue_free()

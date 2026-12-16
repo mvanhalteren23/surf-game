@@ -50,6 +50,18 @@ enum BoardType { SHORTBOARD, TWIN_FISH, BIG_WAVE_GUN }
 @export var com_stiffness: float = 11.5
 @export var com_damping: float = 4.9
 
+@export_group("Lean & Tube Balance")
+## Right thumb up = weight forward: raises the trim speed the board settles at (m/s at full lean).
+@export var lean_speed_gain: float = 4.2
+## Extra drive while leaning forward on a sloped face (m/s per second at full lean).
+@export var lean_accel: float = 2.6
+## Seconds in the tube until the balance is at full difficulty (it keeps getting harder after).
+@export var tube_balance_ramp_sec: float = 3.0
+## How hard the left thumb pushes the balance needle back (per second squared at full stick).
+@export var tube_balance_control: float = 5.2
+## How long the needle can sit pinned at the edge before you get bucked off.
+@export var tube_balance_fail_sec: float = 0.22
+
 @export_group("Carving & Steering")
 ## Stick works in screen directions: up = down the line, right/left = up/down the face (as seen
 ## on screen), pull back = carve back toward the curl (cutback). Off = legacy axes (tests).
@@ -124,6 +136,17 @@ var bottom_turn_charge: float = 0.0
 var rail_catch_risk: float = 0.0
 var lip_launch_ready: bool = false
 var barrel_balance: float = 0.0
+## Tube balance needle: 0 = centred on the tube's line, +1 = shoved up into the lip, -1 = down into the foam.
+var tube_balance: float = 0.0
+var tube_balance_vel: float = 0.0
+## 0 on entry, 1 after tube_balance_ramp_sec, keeps rising to 1.6 for deep holds.
+var tube_balance_difficulty: float = 0.0
+var tube_time: float = 0.0
+## Right-thumb weight this tick (+ forward, - back). For HUD/rig.
+var lean_input_now: float = 0.0
+var _tube_phase: Vector3 = Vector3.ZERO
+var _tube_balance_fail_timer: float = 0.0
+var _tube_gnarly_announced: bool = false
 var fin_slip_deg: float = 0.0
 var is_fin_drifting: bool = false
 var planing_ratio: float = 0.0
@@ -287,6 +310,8 @@ func _physics_process(delta: float) -> void:
 	if wave_surface == null:
 		return
 
+	if touch_controls != null:
+		touch_controls.lean_mode = state == State.CARVE or state == State.BARREL
 	_update_time_scale(delta)
 	_time_since_last_pump += delta
 	_time_since_stroke += delta
@@ -362,7 +387,8 @@ func _physics_process(delta: float) -> void:
 		wave_surface,
 		wave_z,
 		min_air_speed_z,
-		show_training_guides
+		show_training_guides,
+		wave_s
 	)
 
 
@@ -583,6 +609,8 @@ func _enter_paddle(lead_z: float) -> void:
 	planing_ratio = 0.0
 	lip_launch_ready = false
 	barrel_balance = 0.0
+	_reset_tube_balance()
+	lean_input_now = 0.0
 	_pump_armed_zone = 0
 	_pearl_risk_timer = 0.0
 	_barrel_stall_timer = 0.0
@@ -597,6 +625,32 @@ func _update_com_spring(target: Vector2, target_crouch: float, delta: float) -> 
 	_com_pos.x = clampf(_com_pos.x, -1.0, 1.0)
 	_com_pos.y = clampf(_com_pos.y, -1.0, 1.0)
 	_com_crouch = lerpf(_com_crouch, clampf(target_crouch, 0.0, 1.0), clampf(8.5 * delta, 0.0, 1.0))
+
+
+func _lean_input() -> float:
+	return clampf(touch_controls.lean_input, -1.0, 1.0) if touch_controls != null else 0.0
+
+
+## 0..1 braking: lean back on the right thumb (or Space) to slow down and stall.
+func _stall_amount() -> float:
+	var amt := clampf((-_lean_input() - 0.15) / 0.6, 0.0, 1.0)
+	if touch_controls != null and touch_controls.is_stalling:
+		amt = 1.0
+	return amt
+
+
+## 0..1 how close the pinned needle is to bucking the rider off.
+func get_tube_balance_fail_ratio() -> float:
+	return clampf(_tube_balance_fail_timer / maxf(0.01, tube_balance_fail_sec), 0.0, 1.0)
+
+
+func _reset_tube_balance() -> void:
+	tube_balance = 0.0
+	tube_balance_vel = 0.0
+	tube_balance_difficulty = 0.0
+	tube_time = 0.0
+	_tube_balance_fail_timer = 0.0
+	_tube_gnarly_announced = false
 
 
 ## Hold anywhere on the right half, or hold the PADDLE button, to sprint-paddle.
@@ -816,7 +870,10 @@ func _execute_popup() -> void:
 
 
 func _step_carve(delta: float) -> void:
-	var stalling := touch_controls.is_stalling if touch_controls else false
+	var lean := _lean_input()
+	var stall_amt := _stall_amount()
+	var stalling := stall_amt >= 0.5
+	lean_input_now = lean
 
 	var sample := wave_surface.sample(wave_z, wave_s)
 	var steer := _map_steer_to_wave(touch_controls.steer_input if touch_controls else Vector2.ZERO, sample)
@@ -850,7 +907,9 @@ func _step_carve(delta: float) -> void:
 		desired_crouch = 0.78
 	elif absf(steer.y) > 0.55:
 		desired_crouch = 0.52
-	_update_com_spring(Vector2(steer.x, steer.y), desired_crouch, delta)
+	# Fore/aft weight comes from the right thumb; the left thumb only points the board.
+	var fore_aft := minf(lean, -stall_amt * 0.8) if stall_amt > 0.0 else lean
+	_update_com_spring(Vector2(fore_aft, steer.y), desired_crouch, delta)
 
 	var rel_flow_speed := speed_z + updraft_speed * 0.38
 	planing_ratio = clampf((rel_flow_speed * _board_planing_area - 5.5) / 13.0, 0.0, 1.25)
@@ -928,14 +987,16 @@ func _step_carve(delta: float) -> void:
 	# so the breaking power pocket catches back up (allowing a roundhouse cutback!) instead of kicking out.
 	var rel_z := wave_z - wave_surface.get_break_z()
 	var on_flat_shoulder := curl < 0.34 or rel_z > wave_surface.open_shoulder_length * 0.72
-	if stalling:
-		speed_z = maxf(min_speed_z, speed_z - stall_drag * delta)
+	if stall_amt > 0.05:
+		speed_z = maxf(min_speed_z, speed_z - stall_drag * stall_amt * delta)
 	elif on_flat_shoulder:
-		var catchup_speed := maxf(min_speed_z, wave_surface.peel_speed * 0.68)
+		var catchup_speed := maxf(min_speed_z, wave_surface.peel_speed * 0.68 + maxf(lean, 0.0) * 1.2)
 		speed_z = lerpf(speed_z, catchup_speed, 1.85 * delta)
 	else:
+		if lean > 0.0:
+			speed_z += lean * lean_accel * clampf(steepness + 0.3, 0.3, 1.2) * delta
 		var pocket_push := pocket_energy * 2.2 * special_drive
-		var trim_target := base_speed_z + _board_speed_bonus + _com_pos.x * 3.2 + pocket_push - rail_edge_drag * 0.18
+		var trim_target := base_speed_z + _board_speed_bonus + _com_pos.x * lean_speed_gain + pocket_push - rail_edge_drag * 0.18
 		# Preserve pump-earned speed above trim_target with gentle hydrodynamic glide decay
 		var decay_rate := 0.22 if speed_z > trim_target else 0.60
 		speed_z = lerpf(speed_z, trim_target, decay_rate * delta)
@@ -1009,9 +1070,9 @@ func _step_carve(delta: float) -> void:
 			var slab_res := trick_system.register_maneuver("SLAB_TUBE_ENTRY", 1.0)
 			_emit_trick_feedback(slab_res)
 		_set_state(State.BARREL)
-		prompt_updated.emit("LOCKED IN THE TUBE — HOLD DEEP TO CHARGE SPIT BOOST!", Color(0.45, 0.96, 0.94))
+		prompt_updated.emit("IN THE TUBE — LEFT THUMB KEEPS THE BALANCE NEEDLE CENTRED", Color(0.45, 0.96, 0.94))
 	elif _tube_forming(sample, rel_z):
-		prompt_updated.emit("TUBE FORMING — HOLD RIGHT TO STALL INTO THE BARREL", Color(0.45, 0.96, 0.94))
+		prompt_updated.emit("TUBE FORMING — LEAN BACK ON THE RIGHT THUMB TO STALL INTO THE BARREL", Color(0.45, 0.96, 0.94))
 	elif on_flat_shoulder:
 		prompt_updated.emit("FAR OUT ON SHOULDER — PULL BACK TO CUT BACK INTO THE POCKET", Color(1.0, 0.78, 0.36))
 	elif rail_catch_risk > 0.35:
@@ -1051,10 +1112,15 @@ func _process_timing_pump(steer_y: float, steepness: float, delta: float) -> voi
 
 
 func _step_barrel(delta: float) -> void:
-	var stalling := touch_controls.is_stalling if touch_controls else false
+	var lean := _lean_input()
+	var stall_amt := _stall_amount()
+	var stalling := stall_amt >= 0.5
+	lean_input_now = lean
 
 	var sample := wave_surface.sample(wave_z, wave_s)
-	var steer := _map_steer_to_wave(touch_controls.steer_input if touch_controls else Vector2.ZERO, sample)
+	# Fixed axes in the tube (stick up = up the wall toward the lip) so the controls never flip
+	# while the camera swings in behind the rider.
+	var steer := touch_controls.steer_input if touch_controls else Vector2.ZERO
 	carve_input = steer
 	carve_heading = lerp_angle(carve_heading, 0.0, clampf(6.0 * delta, 0.0, 1.0))
 	carve_turn_rate_now = 0.0
@@ -1062,20 +1128,61 @@ func _step_barrel(delta: float) -> void:
 	var updraft_speed: float = sample["updraft_speed"]
 	var pocket_closeness := clampf((curl - 0.66) / 0.50, 0.0, 1.0)
 
-	_update_com_spring(Vector2(steer.x * 0.6, steer.y * 0.5), 0.92, delta)
+	var fore_aft := minf(lean, -stall_amt * 0.8) if stall_amt > 0.0 else lean
+	_update_com_spring(Vector2(fore_aft, steer.y * 0.5), 0.92, delta)
 
-	var foam_pull := (-0.40 * pocket_closeness if speed_z < base_speed_z * 0.94 else -0.08) / _board_barrel_stability
+	# Tube balance: the barrel keeps shoving the board up toward the lip or down into the foam ball.
+	# It is an unstable balance that gets steadily harder the longer you stay in; the left thumb
+	# pushes the needle back. Turbulence is pure sin() of elapsed time and seed-derived phases
+	# (no randf), so ghosts and replays stay in sync.
+	tube_time += delta
+	tube_balance_difficulty = clampf(tube_time / maxf(0.5, tube_balance_ramp_sec), 0.0, 1.6)
+	var diff := tube_balance_difficulty
+	var stab := _board_barrel_stability
+	var instab := (1.8 + 2.6 * minf(diff, 1.0) + maxf(0.0, diff - 1.0) * 2.4) / stab
+	var tt := wave_surface.elapsed_time
+	var turb_amp := (0.70 + 1.50 * diff + pocket_closeness * 0.35 + stall_amt * 0.40) / stab
+	var turb := (
+		sin(tt * 0.8 + _tube_phase.y * 1.7) * 0.55
+		+ sin(tt * 2.1 + _tube_phase.x) * 0.62
+		+ sin(tt * 3.9 + _tube_phase.y) * 0.28
+		+ sin(tt * 6.7 + _tube_phase.z) * 0.16
+	) * turb_amp
+	# Too slow and the foam ball sucks you down; the tube's updraft lifts you a touch.
+	var foam_pull := (-0.40 * pocket_closeness if speed_z < base_speed_z * 0.94 else -0.08) / stab
 	var suction_hold := updraft_speed * 0.024
-	s_vel = lerpf(s_vel, steer.y * 0.46 + foam_pull + suction_hold, 5.8 * delta)
+	tube_balance_vel += (
+		instab * tube_balance + turb + (foam_pull + suction_hold) * 2.0
+		+ steer.y * tube_balance_control - tube_balance_vel * 1.6
+	) * delta
+	tube_balance = clampf(tube_balance + tube_balance_vel * delta, -1.25, 1.25)
+	if absf(tube_balance) >= 1.25 and signf(tube_balance_vel) == signf(tube_balance):
+		tube_balance_vel = 0.0
+	barrel_balance = clampf(tube_balance, -1.0, 1.0)
+
+	# The needle is where the board sits on the wall: centre line ~ s 0.42.
+	var s_target := 0.42 + tube_balance * 0.21
+	s_vel = lerpf(s_vel, (s_target - wave_s) * 5.0, 6.5 * delta)
 	wave_s = clampf(wave_s + s_vel * delta, 0.14, 0.72)
 
-	barrel_balance = clampf((wave_s - 0.42) / 0.24, -1.0, 1.0)
+	if absf(tube_balance) >= 1.0:
+		_tube_balance_fail_timer += delta
+		if _tube_balance_fail_timer >= tube_balance_fail_sec:
+			_enter_wipeout("LOST_BALANCE")
+			return
+	else:
+		_tube_balance_fail_timer = maxf(0.0, _tube_balance_fail_timer - delta * 2.0)
+	if diff >= 1.0 and not _tube_gnarly_announced:
+		_tube_gnarly_announced = true
+		prompt_updated.emit("DEEP AND GNARLY — HOLD THE NEEDLE!", Color(1.0, 0.70, 0.34))
+
 	fin_slip_deg = lerpf(fin_slip_deg, 4.0, 6.0 * delta)
 	is_fin_drifting = false
 
-	if stalling:
-		speed_z = maxf(min_speed_z, speed_z - stall_drag * 0.82 * delta)
-		_barrel_stall_timer += delta
+	if stall_amt > 0.05:
+		speed_z = maxf(min_speed_z, speed_z - stall_drag * 0.82 * stall_amt * delta)
+		if stalling:
+			_barrel_stall_timer += delta
 	else:
 		speed_z = clampf(speed_z + (2.0 + _com_pos.x * 4.4) * delta, min_speed_z, max_speed_z + _board_speed_bonus)
 		_barrel_stall_timer = maxf(0.0, _barrel_stall_timer - delta * 1.6)
@@ -1107,7 +1214,8 @@ func _step_barrel(delta: float) -> void:
 		_enter_wipeout("CLAMPED_SHUT")
 		return
 
-	trick_system.w_commitment += (0.55 + pocket_closeness * 0.95) * delta
+	# The longer (and harder) the hold, the more it is worth.
+	trick_system.w_commitment += (0.55 + pocket_closeness * 0.95) * (1.0 + diff * 0.6) * delta
 
 	if tube_spit_charge >= 0.98:
 		prompt_updated.emit("SPIT BOOST PRIMED — LEAN FORWARD TO BLAST OUT!", Color(0.42, 1.0, 0.92))
@@ -1526,7 +1634,10 @@ func _on_trick_swiped(_dir: Vector2, trick_name: String) -> void:
 
 
 func _align_to_surface(sample: Dictionary, vertical_vel: float, rail_roll: float) -> void:
-	var float_offset := 0.02 if (state == State.INTRO_BEACH or state == State.PADDLE) else 0.07
+	# Seat the board in the water: the rig's board sits 5 cm above this origin and its hull is ~1.5 cm
+	# deep, so a small negative offset puts the bottom just under the drawn surface (rails at the
+	# waterline when riding, deeper when lying on it paddling) instead of hovering above it.
+	var float_offset := -0.075 if (state == State.INTRO_BEACH or state == State.PADDLE) else -0.05
 	global_position = sample["position"] + sample["normal"] * float_offset
 	var up: Vector3 = sample["normal"]
 	var fwd: Vector3 = (sample["tangent_z"] - up * sample["tangent_z"].dot(up)).normalized()
@@ -1744,5 +1855,15 @@ func _set_state(new_state: State) -> void:
 		carve_heading = asin(clampf(s_vel / denom, -0.95, 0.95))
 		carve_turn_rate_now = 0.0
 		_reset_turn_tracking()
+	if new_state == State.BARREL and state != State.BARREL:
+		_reset_tube_balance()
+		# Seed-derived turbulence phases: every tube on a given swell plays out the same way.
+		var seed_f := float(posmod(wave_surface.swell_seed, 100003)) if wave_surface != null else 0.0
+		_tube_phase = Vector3(
+			fposmod(seed_f * 0.731 + wave_z * 0.37, TAU),
+			fposmod(seed_f * 1.913 + wave_z * 0.61, TAU),
+			fposmod(seed_f * 0.277 + wave_z * 1.13, TAU)
+		)
+		tube_balance_vel = (0.35 + 0.25 * absf(sin(_tube_phase.z))) * (1.0 if sin(_tube_phase.x) >= 0.0 else -1.0)
 	state = new_state
 	state_changed.emit(State.keys()[new_state])

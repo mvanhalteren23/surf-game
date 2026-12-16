@@ -20,9 +20,22 @@ signal right_tapped
 @export var show_debug_stick: bool = true
 ## Faint idle thumbstick on the left so players see where to steer.
 @export var show_steer_hint: bool = true
+## Right-thumb lean: vertical travel (px) for full forward / back weight while riding.
+@export var lean_radius: float = 78.0
+@export var lean_deadzone_ratio: float = 0.08
+## While riding, a right-side swipe only counts as a trick/launch flick if it is this quick.
+@export var lean_flick_max_sec: float = 0.16
 
 var steer_input: Vector2 = Vector2.ZERO
 var is_stalling: bool = false
+## Right thumb weight shift while riding: +1 = lean forward (speed), -1 = lean back (slow / stall).
+var lean_input: float = 0.0
+## Set by the surfer each tick: true while riding the face or the tube, when the right thumb leans.
+var lean_mode: bool = false:
+	set(v):
+		if v != lean_mode:
+			lean_mode = v
+			queue_redraw()
 ## Set by the on-screen PADDLE button while it is held (sprint paddle).
 var paddle_button_held: bool = false
 
@@ -37,6 +50,7 @@ var _right_swiped: bool = false
 var _right_hold_time: float = 0.0
 var _last_right_tap_msec: int = 0
 var _was_space_pressed: bool = false
+var _key_lean_prev: float = 0.0
 
 var _tap_ripple_pos: Vector2 = Vector2.ZERO
 var _tap_ripple_timer: float = 0.0
@@ -90,6 +104,7 @@ func _unhandled_input(event: InputEvent) -> void:
 					right_tapped.emit()
 				_right_touch_id = -1
 				is_stalling = false
+				lean_input = 0.0
 				_right_swiped = false
 				_right_hold_time = 0.0
 				queue_redraw()
@@ -114,9 +129,14 @@ func _unhandled_input(event: InputEvent) -> void:
 			queue_redraw()
 		elif drag.index == _right_touch_id:
 			_right_current = drag.position
+			if lean_mode and not _right_swiped:
+				_update_lean_from_drag()
 			if not _right_swiped:
 				var swipe := drag.position - _right_origin
-				if swipe.length() >= swipe_threshold:
+				# While riding, slow drags are weight shifts; only a quick flick is a swipe.
+				var flick_ok := not lean_mode or _right_hold_time <= lean_flick_max_sec
+				if swipe.length() >= swipe_threshold and flick_ok:
+					lean_input = 0.0
 					_right_swiped = true
 					is_stalling = false
 					_swipe_trail_from = _right_origin
@@ -150,10 +170,25 @@ func _process(delta: float) -> void:
 
 	if _right_touch_id != -1:
 		_right_hold_time += delta
-		if not _right_swiped and not is_stalling and _right_hold_time >= stall_hold_delay:
+		if lean_mode:
+			# Riding: holding still is neutral weight; pull back to stall (see lean_input).
+			if is_stalling:
+				is_stalling = false
+				needs_redraw = true
+		elif not _right_swiped and not is_stalling and _right_hold_time >= stall_hold_delay:
 			is_stalling = true
 			needs_redraw = true
 	else:
+		# Keyboard lean: R = forward, F = back (written only when the keys change).
+		var key_lean := 0.0
+		if Input.is_key_pressed(KEY_R):
+			key_lean = 1.0
+		elif Input.is_key_pressed(KEY_F):
+			key_lean = -1.0
+		if key_lean != _key_lean_prev:
+			lean_input = key_lean
+			_key_lean_prev = key_lean
+			needs_redraw = true
 		var space_now := Input.is_key_pressed(KEY_SPACE)
 		if space_now and not _was_space_pressed:
 			is_stalling = true
@@ -192,6 +227,16 @@ func _unhandled_key_input(event: InputEvent) -> void:
 				swipe_up_triggered.emit()
 				right_tapped.emit()
 				intro_skip_requested.emit()
+
+
+func _update_lean_from_drag() -> void:
+	var dy := _right_origin.y - _right_current.y
+	var n := clampf(dy / maxf(1.0, lean_radius), -1.0, 1.0)
+	if absf(n) <= lean_deadzone_ratio:
+		lean_input = 0.0
+	else:
+		lean_input = signf(n) * (absf(n) - lean_deadzone_ratio) / (1.0 - lean_deadzone_ratio)
+	queue_redraw()
 
 
 func _emit_swipe(dir: Vector2) -> void:
@@ -238,7 +283,9 @@ func _draw() -> void:
 		draw_arc(_left_origin, stick_radius * deadzone_ratio, 0.0, TAU, 16, Color(1.0, 1.0, 1.0, 0.22), 1.5)
 		draw_line(_left_origin, knob, Color(0.32, 0.92, 0.98, 0.55), 3.0)
 		draw_circle(knob, 24.0, Color(0.95, 0.99, 1.0, 0.62))
-	if _right_touch_id != -1 and is_stalling:
+	if lean_mode:
+		_draw_lean_gauge()
+	elif _right_touch_id != -1 and is_stalling:
 		draw_arc(_right_origin, 42.0, 0.0, TAU, 28, Color(0.24, 0.92, 0.96, 0.58), 3.5)
 	if _tap_ripple_timer > 0.0:
 		var t := 1.0 - (_tap_ripple_timer / 0.34)
@@ -248,3 +295,23 @@ func _draw() -> void:
 		draw_line(_swipe_trail_from, _swipe_trail_to, Color(1.0, 0.86, 0.28, 0.78 * st), 4.0)
 		draw_circle(_swipe_trail_to, 10.0 * st, Color(1.0, 0.92, 0.45, 0.85 * st))
 
+
+
+## Right-thumb weight gauge: up = lean forward (speed), down = lean back (stall).
+func _draw_lean_gauge() -> void:
+	var font := get_theme_default_font()
+	var active := _right_touch_id != -1 and not _right_swiped
+	var vs := get_viewport_rect().size
+	var c := _right_origin if active else Vector2(vs.x - maxf(150.0, vs.x * 0.13), vs.y - 250.0)
+	var a := 0.62 if active else 0.20
+	var top := c + Vector2(0.0, -lean_radius)
+	var bot := c + Vector2(0.0, lean_radius)
+	draw_line(top, bot, Color(0.85, 0.97, 1.0, a * 0.7), 6.0, true)
+	draw_line(c + Vector2(-12.0, 0.0), c + Vector2(12.0, 0.0), Color(1.0, 1.0, 1.0, a * 0.6), 2.0)
+	var knob := c + Vector2(0.0, -lean_input * lean_radius)
+	var col := Color(0.45, 1.0, 0.62, a + 0.2) if lean_input > 0.05 else (Color(1.0, 0.72, 0.35, a + 0.2) if lean_input < -0.05 else Color(0.95, 0.99, 1.0, a + 0.1))
+	draw_circle(knob, 20.0 if active else 15.0, col)
+	draw_string(font, top + Vector2(-60.0, -12.0), "SPEED", HORIZONTAL_ALIGNMENT_CENTER, 120, 13, Color(0.55, 1.0, 0.65, a + 0.1))
+	draw_string(font, bot + Vector2(-60.0, 24.0), "SLOW / STALL", HORIZONTAL_ALIGNMENT_CENTER, 120, 13, Color(1.0, 0.80, 0.45, a + 0.1))
+	if not active:
+		draw_string(font, c + Vector2(18.0, 5.0), "LEAN", HORIZONTAL_ALIGNMENT_LEFT, 80, 13, Color(0.85, 0.97, 1.0, a + 0.12))
