@@ -77,6 +77,8 @@ func _ready() -> void:
 func _process(_delta: float) -> void:
 	if _game_loop == null:
 		return
+	if _game_loop.in_start_menu:
+		return
 	if _end_run_btn != null:
 		_end_run_btn.visible = _game_loop.is_daily_challenge_mode and not _game_loop.awaiting_restart
 	var any_open := _any_panel_open()
@@ -99,8 +101,18 @@ func _any_panel_open() -> bool:
 
 func _on_pause_changed(is_paused: bool) -> void:
 	# Paused from outside the HUD (phone backgrounded): show the pause menu so it's obvious.
-	if is_paused and not _any_panel_open() and _game_loop != null and not _game_loop.awaiting_restart:
+	if is_paused and not _any_panel_open() and _game_loop != null and not _game_loop.awaiting_restart and not _game_loop.in_start_menu:
 		_show_pause_menu()
+
+
+## Opens the Daily Wave panel (used by the start menu).
+func open_daily_panel() -> void:
+	_pause_panel.visible = false
+	_crew_panel.visible = false
+	_scorecard_panel.visible = false
+	_daily_panel.visible = true
+	if social_client != null:
+		_refresh_daily_panel(social_client.get_daily_challenge_summary())
 
 
 func _show_pause_menu() -> void:
@@ -281,6 +293,20 @@ func _build_pause_panel(root: Control) -> void:
 	)
 	row.add_child(restart)
 	vbox.add_child(row)
+
+	var menu := Button.new()
+	menu.text = "MAIN MENU"
+	menu.custom_minimum_size = Vector2(0, 42)
+	menu.pressed.connect(func() -> void:
+		_pause_panel.visible = false
+		if _game_loop != null:
+			# A daily try is scored, not abandoned: finish it (scorecard) instead of quitting out.
+			if _game_loop.is_daily_challenge_mode:
+				_game_loop.finish_heat_early()
+			else:
+				_game_loop.show_start_menu()
+	)
+	vbox.add_child(menu)
 
 
 func _build_daily_panel(root: Control) -> void:

@@ -106,7 +106,9 @@ func _update_wake_ribbon(delta: float, surfer_pos: Vector3, surfer_basis: Basis,
 		_wake_count = new_count
 
 	var alive := 0
-	var decay := delta * 1.15
+	# In the tube the camera rides right behind on the line: keep the wake short so it doesn't
+	# streak past the lens.
+	var decay := delta * (5.5 if state_id == 4 else 1.15)
 	for i in range(_wake_count):
 		var life := _wake_life[i] - decay
 		if life > 0.0:

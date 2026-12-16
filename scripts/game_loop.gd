@@ -8,6 +8,8 @@ signal pause_changed(is_paused: bool)
 signal heat_started
 
 @export var heat_duration_sec: float = 90.0
+## Title screen on launch. Skipped automatically in headless runs (tests, CI).
+@export var show_start_menu_on_launch: bool = true
 
 @onready var world_env: WorldEnvironment = $WorldEnvironment
 @onready var sun_light: DirectionalLight3D = $DirectionalLight3D
@@ -32,6 +34,9 @@ var _heat_start_rank: int = 0
 var awaiting_restart: bool = false
 ## Daily missions, XP and personal bests.
 var progression: Progression
+## True while the title screen is up (gameplay paused behind it).
+var in_start_menu: bool = false
+var start_menu: StartMenu
 
 # Gameplay nodes frozen while paused or showing results. HUD layers keep running.
 const _GAMEPLAY_NODES: Array[String] = [
@@ -91,6 +96,55 @@ func _ready() -> void:
 
 	apply_surf_spot("DAWN_REEF", false)
 	start_new_heat()
+	if show_start_menu_on_launch and DisplayServer.get_name() != "headless":
+		show_start_menu()
+
+
+## Pauses gameplay and shows the title screen.
+func show_start_menu() -> void:
+	if start_menu == null:
+		start_menu = StartMenu.new()
+		start_menu.name = "StartMenu"
+		start_menu.setup(self)
+		add_child(start_menu)
+		start_menu.surf_pressed.connect(_on_menu_surf)
+		start_menu.daily_pressed.connect(_on_menu_daily)
+	in_start_menu = true
+	awaiting_restart = false
+	start_menu.open()
+	_set_hud_visible(false)
+	if is_inside_tree():
+		get_tree().paused = true
+	Engine.time_scale = 1.0
+
+
+func hide_start_menu() -> void:
+	in_start_menu = false
+	if start_menu != null:
+		start_menu.close()
+	_set_hud_visible(true)
+
+
+func _set_hud_visible(v: bool) -> void:
+	for n in ["TunerHUD", "SocialHUD", "TouchLayer"]:
+		var layer := get_node_or_null(n) as CanvasLayer
+		if layer != null:
+			layer.visible = v
+
+
+func _on_menu_surf(spot_id: String) -> void:
+	hide_start_menu()
+	is_daily_challenge_mode = false
+	apply_surf_spot(spot_id, true)
+
+
+func _on_menu_daily() -> void:
+	hide_start_menu()
+	var social_hud := get_node_or_null("SocialHUD")
+	if social_hud != null and social_hud.has_method("open_daily_panel"):
+		social_hud.open_daily_panel()
+	else:
+		start_new_heat()
 
 
 func _physics_process(delta: float) -> void:
@@ -220,6 +274,8 @@ func finish_heat_early() -> void:
 
 
 func start_new_heat() -> void:
+	if in_start_menu:
+		hide_start_menu()
 	awaiting_restart = false
 	if is_inside_tree() and get_tree().paused:
 		get_tree().paused = false
