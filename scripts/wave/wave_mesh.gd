@@ -65,7 +65,8 @@ func _sync_shader_uniforms() -> void:
 	_shader_mat.set_shader_parameter(&"u_length_behind", length_behind)
 	_shader_mat.set_shader_parameter(&"u_length_ahead", length_ahead)
 
-	var t := wave_surface.elapsed_time
+	# Interpolated wave time so the water matches the (physics-interpolated) surfer on 90/120 Hz screens.
+	var t := wave_surface.get_render_time()
 	_shader_mat.set_shader_parameter(&"u_time", t)
 	_shader_mat.set_shader_parameter(&"u_wave_build", wave_surface.wave_build)
 	_shader_mat.set_shader_parameter(&"u_break_z", wave_surface.get_break_z(t))

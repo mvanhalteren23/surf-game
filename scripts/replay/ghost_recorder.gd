@@ -273,13 +273,25 @@ static func build_stylized_surfer_visual(col: Color, label_txt: String = "") -> 
 	lbl.text = label_txt
 	lbl.visible = not label_txt.is_empty()
 	lbl.position = Vector3(0.0, 1.72, 0.0)
-	lbl.pixel_size = 0.008
+	# Constant on-screen size: a rival passing right by the camera no longer fills the screen.
+	lbl.fixed_size = true
+	lbl.pixel_size = 0.0011
+	lbl.font_size = 30
+	lbl.visibility_range_begin = 2.5
 	lbl.billboard = BaseMaterial3D.BILLBOARD_ENABLED
 	lbl.no_depth_test = true
 	lbl.modulate = Color(col.r, col.g, col.b, 0.96)
 	lbl.outline_modulate = Color(0.04, 0.06, 0.10, 0.92)
 	lbl.outline_size = 6
 	root_n.add_child(lbl)
+
+	# Fade ghost bodies out when they pass right in front of the camera so they never block the view.
+	for child in root_n.get_children():
+		if child is MeshInstance3D:
+			var mi := child as MeshInstance3D
+			mi.visibility_range_begin = 2.2
+			mi.visibility_range_begin_margin = 1.2
+			mi.visibility_range_fade_mode = GeometryInstance3D.VISIBILITY_RANGE_FADE_SELF
 
 	root_n.set_meta("ghost_mat", mat)
 	root_n.set_meta("label_3d", lbl)

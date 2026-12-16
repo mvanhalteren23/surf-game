@@ -15,9 +15,13 @@ signal right_tapped
 @export var stall_hold_delay: float = 0.12
 @export var double_tap_window_sec: float = 0.28
 @export var show_debug_stick: bool = true
+## Faint idle thumbstick on the left so players see where to steer.
+@export var show_steer_hint: bool = true
 
 var steer_input: Vector2 = Vector2.ZERO
 var is_stalling: bool = false
+## Set by the on-screen PADDLE button while it is held (sprint paddle).
+var paddle_button_held: bool = false
 
 var _left_touch_id: int = -1
 var _left_origin: Vector2 = Vector2.ZERO
@@ -214,6 +218,17 @@ func _emit_swipe(dir: Vector2) -> void:
 func _draw() -> void:
 	if not show_debug_stick:
 		return
+	if _left_touch_id == -1 and show_steer_hint:
+		# Faint resting thumbstick so new players know where to steer.
+		var vs := get_viewport_rect().size
+		var hc := Vector2(minf(170.0, vs.x * 0.16), vs.y - 210.0)
+		draw_arc(hc, stick_radius * 0.72, 0.0, TAU, 32, Color(0.72, 0.96, 1.0, 0.16), 2.0, true)
+		draw_circle(hc, 18.0, Color(0.95, 0.99, 1.0, 0.14))
+		for d in [Vector2.UP, Vector2.DOWN, Vector2.LEFT, Vector2.RIGHT]:
+			var tip: Vector2 = hc + d * stick_radius * 0.56
+			var side: Vector2 = Vector2(-d.y, d.x) * 7.0
+			draw_colored_polygon(PackedVector2Array([tip + d * 9.0, tip + side, tip - side]), Color(0.85, 0.97, 1.0, 0.22))
+		draw_string(get_theme_default_font(), hc + Vector2(-60, stick_radius * 0.72 + 22.0), "STEER", HORIZONTAL_ALIGNMENT_CENTER, 120, 13, Color(0.85, 0.97, 1.0, 0.32))
 	if _left_touch_id != -1:
 		var knob := _left_origin + (_left_current - _left_origin).limit_length(stick_radius)
 		draw_arc(_left_origin, stick_radius, 0.0, TAU, 32, Color(0.72, 0.96, 1.0, 0.34), 2.5)

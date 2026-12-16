@@ -12,6 +12,13 @@ Playable high-skill greybox built for **Mac + Pixel 10 Pro** (Android/Vulkan) wi
    - **J / L / I / K** (or swipe right half while airborne): 360 spin, Alley-Oop, Tail Grab, Indy Grab.
    - **TUNE** button (top-right): Adjust peel speed, wave height, pump boost, rail grip, stall drag, and air gravity live.
 
+### Touch controls
+- **PADDLE button** (bottom right, while paddling): tap for a stroke, hold to sprint. The ring shows arm stamina and it glows "HOLD = SPRINT!" when the tail starts lifting.
+- **STAND UP button** (during the drop): the ring is a timing gauge. Tap when the white dot is in the green window ("NOW!") for a clean, critical pop-up.
+- **DUCK DIVE button** pops up when chop is coming (or swipe down).
+- Left thumb steers (a faint STEER stick shows where); right-side swipes still do tricks, and tapping/holding anywhere on the right still paddles.
+- Paddling is a procedural overhand crawl on the Mixamo rig (`SurferRig._pose_prone_procedural`): each tap plays one quick arm stroke, holding windmills both arms.
+
 ### Session loop
 - **Daily Missions** — 3 new goals every UTC day (same for every player). Progress shows under the Special Meter; finish all 3 for **+1 retry token**.
 - **XP & Levels** — every heat earns XP (score, heat total, PB bonus, missions). Titles go Grom → Local → Charger → Slab Hunter → Pro → Legend; every 5th level grants a retry token.
@@ -25,6 +32,7 @@ Progress is saved in `user://progression.json` (atomic writes, survives corrupt 
 ```bash
 godot --headless --script tests/run_smoke_tests.gd
 godot --headless --script tests/run_progression_tests.gd
+godot --headless --script tests/run_controls_tests.gd
 godot --headless --script tests/run_playtest_audit.gd
 godot --headless --script tests/run_stress_audit.gd
 ```
