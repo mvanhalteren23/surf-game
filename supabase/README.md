@@ -20,6 +20,16 @@ This directory contains the production PostgreSQL schema, Row-Level Security pol
 
 Shared code lives in `functions/_shared/daily.ts`. The daily seed is computed with BigInt so it matches the Godot client exactly (plain JS numbers overflowed and picked a different spot).
 
+## Daily Seed: Public or Secret
+- **Default (public):** the seed comes from a public formula of the date, so the app builds the wave offline with no download.
+- **Secret (recommended once live):** set a secret of 16+ characters and the server issues an unpredictable seed per day (HMAC of the date):
+  ```bash
+  supabase secrets set DAILY_SEED_SECRET="$(openssl rand -hex 24)"
+  ```
+  The app fetches today's wave once (tiny request, cached for the day) before a daily try, and uses the server clock for "today", so changing the phone's date does nothing. Offline tries still work but are scored on the phone only.
+- `submit-attempt` checks every run's `challengeDate` (today, or yesterday within 10 min of midnight UTC) and `swellSeed` against the stored challenge, and rejects mismatches with `wrong_day` / `wrong_seed`.
+- Seed tests: `deno test --allow-env supabase/functions/_shared/daily_test.ts`
+
 ## Player Sign-In
 The game signs each phone in **anonymously** on first online call and keeps the refresh token in `user://player_profile.json`. In the Supabase dashboard: **Authentication → Sign In / Providers → enable "Allow anonymous sign-ins"**. A trigger (`20261215000001_profiles_on_signup.sql`) creates a profile row for every new user.
 

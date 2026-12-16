@@ -37,14 +37,54 @@ export function spotForSeed(seed: number) {
   return SPOTS[Math.abs(seed) % SPOTS.length];
 }
 
-/** Creates today's challenge row if missing (daily_attempts has a FK to it). */
+/** "secret" when DAILY_SEED_SECRET is set (seeds can't be predicted ahead of time), else "public". */
+export function seedMode(): "secret" | "public" {
+  return (Deno.env.get("DAILY_SEED_SECRET") ?? "").length >= 16 ? "secret" : "public";
+}
+
+/**
+ * Seed for a day. With DAILY_SEED_SECRET set, it is HMAC-SHA256(secret, date) so nobody can
+ * work out tomorrow's wave in advance; the app gets it from daily-challenge. Without a secret
+ * it falls back to the public formula the app can compute offline.
+ */
+export async function dailySeedFor(day: string): Promise<number> {
+  const secret = Deno.env.get("DAILY_SEED_SECRET") ?? "";
+  if (secret.length < 16) return computeDailySeed(day);
+  const key = await crypto.subtle.importKey(
+    "raw",
+    new TextEncoder().encode(secret),
+    { name: "HMAC", hash: "SHA-256" },
+    false,
+    ["sign"],
+  );
+  const mac = new Uint8Array(await crypto.subtle.sign("HMAC", key, new TextEncoder().encode("dawn-patrol:" + day)));
+  return ((mac[0] << 24) | (mac[1] << 16) | (mac[2] << 8) | mac[3]) & 0x7fffffff;
+}
+
+export function addDays(day: string, delta: number): string {
+  const d = new Date(day + "T00:00:00Z");
+  d.setUTCDate(d.getUTCDate() + delta);
+  return d.toISOString().slice(0, 10);
+}
+
+/**
+ * Creates the day's challenge row if missing (daily_attempts has a FK to it) and returns the
+ * stored row. The stored seed is authoritative, so changing the secret never alters a live day.
+ */
 export async function ensureChallenge(admin: SupabaseClient, day: string) {
-  const seed = computeDailySeed(day);
-  const spot = spotForSeed(seed);
+  const fresh = await dailySeedFor(day);
+  const freshSpot = spotForSeed(fresh);
   await admin.from("daily_challenges").upsert(
-    { challenge_date: day, swell_seed: seed, spot_id: spot.id, title: spot.title },
+    { challenge_date: day, swell_seed: fresh, spot_id: freshSpot.id, title: freshSpot.title },
     { onConflict: "challenge_date", ignoreDuplicates: true },
   );
+  const { data } = await admin
+    .from("daily_challenges")
+    .select("swell_seed, spot_id, title")
+    .eq("challenge_date", day)
+    .maybeSingle();
+  const seed = Number(data?.swell_seed ?? fresh);
+  const spot = SPOTS.find((s) => s.id === data?.spot_id) ?? spotForSeed(seed);
   return { seed, spot };
 }
 

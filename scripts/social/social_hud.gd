@@ -665,8 +665,33 @@ func _make_panel_bg() -> StyleBoxFlat:
 
 
 func _launch_daily(source: String) -> void:
-	if _game_loop == null:
+	if _game_loop == null or social_client == null:
 		return
+	# Online play: get today's wave from the server first (one small request, cached for the day).
+	if social_client.needs_server_seed():
+		_set_daily_buttons_busy(true)
+		_daily_status_label.text = "Getting today's wave..."
+		social_client.fetch_daily_swell(func(ok: bool) -> void:
+			_set_daily_buttons_busy(false)
+			if not ok:
+				_daily_status_label.text = "Offline — this try is scored on your phone only."
+				if tuner_hud != null:
+					tuner_hud.show_banner("OFFLINE DAILY — SCORE SAVED ON THIS PHONE", Color(1.0, 0.78, 0.40), 2.6)
+			_start_daily_now(source)
+		)
+		return
+	_start_daily_now(source)
+
+
+func _set_daily_buttons_busy(busy: bool) -> void:
+	for b in [_btn_free_try, _btn_ad_try, _btn_token_try]:
+		if b != null:
+			b.disabled = busy
+	if not busy and social_client != null:
+		_refresh_daily_panel(social_client.get_daily_challenge_summary())
+
+
+func _start_daily_now(source: String) -> void:
 	var res := _game_loop.start_daily_challenge_run(source)
 	if bool(res.get("ok", false)):
 		_daily_panel.visible = false

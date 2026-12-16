@@ -3,7 +3,10 @@
 // records the run + optional <20KB ghost replay, and awards milestone skins/crowns.
 
 import { createClient } from "jsr:@supabase/supabase-js@2";
-import { CORS_HEADERS, ensureChallenge, ensureProfile, utcToday } from "../_shared/daily.ts";
+import { addDays, CORS_HEADERS, ensureChallenge, ensureProfile, utcToday } from "../_shared/daily.ts";
+
+// A 90s heat started just before midnight UTC may finish just after it.
+const MIDNIGHT_GRACE_MS = 10 * 60 * 1000;
 
 Deno.serve(async (req) => {
   if (req.method === "OPTIONS") {
@@ -52,12 +55,30 @@ Deno.serve(async (req) => {
     });
   }
 
-  const today = utcToday();
+  // Which day's wave was this run on? Older app versions don't send it: assume today.
+  const serverToday = utcToday();
+  const msIntoDay = Date.now() - Date.parse(serverToday + "T00:00:00Z");
+  const allowedDays = msIntoDay < MIDNIGHT_GRACE_MS ? [serverToday, addDays(serverToday, -1)] : [serverToday];
+  const claimedDay = typeof body.challengeDate === "string" ? body.challengeDate : serverToday;
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(claimedDay) || !allowedDays.includes(claimedDay)) {
+    return new Response(
+      JSON.stringify({ error: "That daily wave is closed — today's wave is " + serverToday, code: "wrong_day" }),
+      { status: 409, headers: CORS_HEADERS },
+    );
+  }
+  const today = claimedDay;
+
   // First submit of the day / first run for an anonymous player: make sure FK targets exist.
-  await Promise.all([
+  const [challenge] = await Promise.all([
     ensureChallenge(admin, today),
     ensureProfile(admin, userId, typeof body.displayName === "string" ? body.displayName : undefined),
   ]);
+  if (body.swellSeed !== undefined && Number(body.swellSeed) !== challenge.seed) {
+    return new Response(
+      JSON.stringify({ error: "This run was on a different wave than today's Daily", code: "wrong_seed" }),
+      { status: 409, headers: CORS_HEADERS },
+    );
+  }
   const { data: existingAttempts } = await admin
     .from("daily_attempts")
     .select("attempt_number, attempt_source")

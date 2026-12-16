@@ -4,7 +4,7 @@
 // today's real daily leaderboard, and the monthly leaderboard.
 
 import { createClient } from "jsr:@supabase/supabase-js@2";
-import { CORS_HEADERS, dailyBoard, ensureChallenge, getUserId, json, utcToday } from "../_shared/daily.ts";
+import { CORS_HEADERS, dailyBoard, ensureChallenge, getUserId, json, seedMode, utcToday } from "../_shared/daily.ts";
 
 Deno.serve(async (req) => {
   if (req.method === "OPTIONS") {
@@ -80,6 +80,9 @@ Deno.serve(async (req) => {
 
     return json({
       date: today,
+      // The app uses this clock for "today" so changing the phone's date can't open another day's wave.
+      serverNow: Math.floor(Date.now() / 1000),
+      seedMode: seedMode(),
       swellSeed: seed,
       spotId: spot.id,
       title: spot.title,

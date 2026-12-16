@@ -29,6 +29,7 @@ func _process(_delta: float) -> bool:
 	_test_save_roundtrip()
 	_test_pause_and_results_flow()
 	_test_online_leaderboard_and_offline_crews()
+	_test_server_seed_and_clock()
 	DirAccess.remove_absolute(ProjectSettings.globalize_path(Progression.SAVE_PATH))
 	if FileAccess.file_exists(Progression.SAVE_PATH + ".bak"):
 		DirAccess.rename_absolute(ProjectSettings.globalize_path(Progression.SAVE_PATH + ".bak"), ProjectSettings.globalize_path(Progression.SAVE_PATH))
@@ -242,4 +243,41 @@ func _test_online_leaderboard_and_offline_crews() -> void:
 	_assert(fails.size() == 2 and fails[0].contains("online backend") and fails[1].contains("6 letters"),
 		"Crews explain clearly when offline or the code is wrong")
 	print("[INFO] seed %s = %d" % ["2026-12-15", social.compute_daily_seed("2026-12-15")])
+	social.queue_free()
+
+
+func _test_server_seed_and_clock() -> void:
+	var social := SocialClient.new()
+	root.add_child(social)
+	social.supabase_url = ""
+	var dk := social.get_utc_date_key()
+	var local := social.get_daily_seed_info(dk)
+	_assert(str(local["source"]) == "local" and int(local["seed"]) == social.compute_daily_seed(dk), "Offline uses the public seed formula")
+
+	# Server says a different (secret) seed and spot for today, and its clock is 3 days ahead.
+	var real_now := int(Time.get_unix_time_from_system())
+	var server_now := real_now + 3 * 86400
+	var server_day := social.get_utc_date_key(server_now)
+	social._apply_online_daily({"date": server_day, "serverNow": server_now, "seedMode": "secret", "swellSeed": 123456789, "spotId": "EMERALD_POINT", "dailyLeaderboard": []})
+	_assert(social.get_utc_date_key() == server_day, "Today follows the server clock, not the phone's date")
+	var info := social.get_daily_seed_info(server_day)
+	_assert(str(info["source"]) == "server" and int(info["seed"]) == 123456789 and (info["spot"] as SurfSpotConfig).spot_id == "EMERALD_POINT",
+		"Server-issued seed and spot win over the local formula")
+	_assert(not social.needs_server_seed(), "No re-fetch needed once today's wave is cached")
+
+	var bad := social.server_days.size()
+	social._apply_online_daily({"date": "2099-01-01", "swellSeed": 5, "spotId": "NOT_A_SPOT"})
+	_assert(social.server_days.size() == bad, "Unknown spot from the server is ignored")
+
+	var check := social.consume_daily_attempt("free", server_day)
+	_assert(bool(check["ok"]) and int(check["swell_seed"]) == 123456789 and str(check["spot_id"]) == "EMERALD_POINT"
+		and str(check["seed_source"]) == "server", "Daily try starts on the server's wave")
+
+	# Horn sounds after midnight: the score still lands on the day the try started.
+	social.clock_offset_sec += 86400
+	social.record_daily_run_score(4321, 10.5, "", "free")
+	_assert(int(social.daily_records[server_day]["best_score"]) == 4321, "Run that crosses midnight is scored on its start day")
+	social.clock_offset_sec = 0
+	social.server_days.clear()
+	social._save_daily_state()
 	social.queue_free()
