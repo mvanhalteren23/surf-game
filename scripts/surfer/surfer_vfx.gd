@@ -4,7 +4,7 @@ extends Node3D
 ## Manages rail spray, splash bursts, compressed-mist Tube Spit Boost, carve wake ribbon,
 ## and optional training beacons for the surfer.
 
-const MAX_WAKE_PTS: int = 32
+const MAX_WAKE_PTS: int = 36
 
 var _spray_particles: CPUParticles3D
 var _burst_particles: CPUParticles3D
@@ -64,10 +64,11 @@ func update_fx(
 	wave_surface: WaveSurface,
 	wave_z: float,
 	min_air_speed_z: float,
-	show_training_guides: bool
+	show_training_guides: bool,
+	wave_s: float = 0.0
 ) -> void:
 	_update_spray(state_id, speed_z, s_vel, is_fin_drifting)
-	_update_wake_ribbon(delta, surfer_pos, surfer_basis, state_id, s_vel, is_fin_drifting)
+	_update_wake_ribbon(delta, surfer_pos, surfer_basis, state_id, s_vel, is_fin_drifting, wave_surface, wave_z, wave_s)
 	_update_beacons(wave_surface, state_id, wave_z, speed_z, min_air_speed_z, show_training_guides)
 
 
@@ -83,7 +84,7 @@ func _update_spray(state_id: int, speed_z: float, s_vel: float, is_fin_drifting:
 		_spray_particles.initial_velocity_max = 6.5 * carve_power
 
 
-func _update_wake_ribbon(delta: float, surfer_pos: Vector3, surfer_basis: Basis, state_id: int, s_vel: float, is_fin_drifting: bool) -> void:
+func _update_wake_ribbon(delta: float, surfer_pos: Vector3, surfer_basis: Basis, state_id: int, s_vel: float, is_fin_drifting: bool, wave_surface: WaveSurface = null, wave_z: float = 0.0, wave_s: float = 0.0) -> void:
 	if _wake_mesh == null:
 		return
 	if _wake_pos.size() < MAX_WAKE_PTS:
@@ -91,24 +92,29 @@ func _update_wake_ribbon(delta: float, surfer_pos: Vector3, surfer_basis: Basis,
 		_wake_right.resize(MAX_WAKE_PTS)
 		_wake_life.resize(MAX_WAKE_PTS)
 
+	# Wake points live in wave coordinates (z along the line, s up the face) in _wake_pos.x/.y, with the
+	# half width in .z. They are re-projected onto the moving face every frame, so the trail stays
+	# painted on the water instead of being left hanging in the air or buried as the wave grows.
 	if state_id == 3 or state_id == 4:
 		var new_count := mini(_wake_count + 1, MAX_WAKE_PTS)
 		for i in range(new_count - 1, 0, -1):
 			_wake_pos[i] = _wake_pos[i - 1]
-			_wake_right[i] = _wake_right[i - 1]
 			_wake_life[i] = _wake_life[i - 1]
-		var tail_pos := surfer_pos - surfer_basis.z * 0.90 + surfer_basis.y * 0.06
-		var drift_w := 0.20 if is_fin_drifting else 0.0
-		var half_w := clampf(0.24 + absf(s_vel) * 0.56 + drift_w, 0.22, 0.96)
-		_wake_pos[0] = tail_pos
-		_wake_right[0] = surfer_basis.x * half_w
-		_wake_life[0] = 0.95
+		var drift_w := 0.22 if is_fin_drifting else 0.0
+		var half_w := clampf(0.26 + absf(s_vel) * 0.60 + drift_w, 0.24, 1.0)
+		if wave_surface != null:
+			# Start the trail at the tail of the board.
+			var tail := surfer_pos - surfer_basis.z * 0.85
+			_wake_pos[0] = Vector3(wave_z - (surfer_pos.z - tail.z), wave_s, half_w)
+		else:
+			_wake_pos[0] = Vector3(surfer_pos.z, 0.0, half_w)
+		_wake_life[0] = 1.0
 		_wake_count = new_count
 
 	var alive := 0
 	# In the tube the camera rides right behind on the line: keep the wake short so it doesn't
 	# streak past the lens.
-	var decay := delta * (5.5 if state_id == 4 else 1.15)
+	var decay := delta * (5.0 if state_id == 4 else 1.05)
 	for i in range(_wake_count):
 		var life := _wake_life[i] - decay
 		if life > 0.0:
@@ -119,20 +125,51 @@ func _update_wake_ribbon(delta: float, surfer_pos: Vector3, surfer_basis: Basis,
 	_wake_count = alive
 
 	_wake_mesh.clear_surfaces()
-	if _wake_count < 2:
+	if _wake_count < 2 or wave_surface == null:
 		return
 
-	_wake_mesh.surface_begin(Mesh.PRIMITIVE_TRIANGLE_STRIP)
+	var pts := PackedVector3Array()
+	var nrms := PackedVector3Array()
+	pts.resize(_wake_count)
+	nrms.resize(_wake_count)
+	for i in range(_wake_count):
+		var wp: Vector3 = _wake_pos[i]
+		var smp := wave_surface.sample(wp.x, clampf(wp.y, 0.02, 0.9))
+		var n: Vector3 = smp["normal"]
+		nrms[i] = n
+		pts[i] = (smp["position"] as Vector3) + n * 0.035
+
+	# One strip, three columns (left edge, centre, right edge). UV.x = across (0..1),
+	# UV.y = metres along the trail so the foam lace texture stays put on the water.
+	var dist := 0.0
+	var rows: Array = []
 	for i in range(_wake_count):
 		var life := clampf(_wake_life[i], 0.0, 1.0)
-		var c := Color(0.96, 0.99, 1.0, life * 0.64)
-		var p: Vector3 = _wake_pos[i]
-		var r: Vector3 = _wake_right[i] * (0.45 + 0.55 * life)
-		_wake_mesh.surface_set_color(c)
-		_wake_mesh.surface_add_vertex(p - r)
-		_wake_mesh.surface_set_color(c)
-		_wake_mesh.surface_add_vertex(p + r)
-	_wake_mesh.surface_end()
+		var along: Vector3 = (pts[maxi(i - 1, 0)] - pts[mini(i + 1, _wake_count - 1)])
+		if along.length_squared() < 0.0001:
+			along = Vector3(0, 0, 1)
+		var right := along.cross(nrms[i]).normalized()
+		if i > 0:
+			dist += pts[i].distance_to(pts[i - 1])
+		# The wake spreads out and fades as it ages; brightest right off the tail.
+		var w: float = _wake_pos[i].z * (0.6 + (1.0 - life) * 1.1)
+		rows.append([pts[i], right * w, Color(1.0, 1.0, 1.0, pow(life, 0.9)), dist])
+	for side in [0, 1]:
+		_wake_mesh.surface_begin(Mesh.PRIMITIVE_TRIANGLE_STRIP)
+		for r in rows:
+			var p0: Vector3 = r[0]
+			var rv: Vector3 = r[1]
+			var col: Color = r[2]
+			var d: float = r[3]
+			var a_pt := p0 - rv if side == 0 else p0
+			var b_pt := p0 if side == 0 else p0 + rv
+			_wake_mesh.surface_set_color(col)
+			_wake_mesh.surface_set_uv(Vector2(0.0 if side == 0 else 0.5, d * 0.35))
+			_wake_mesh.surface_add_vertex(a_pt)
+			_wake_mesh.surface_set_color(col)
+			_wake_mesh.surface_set_uv(Vector2(0.5 if side == 0 else 1.0, d * 0.35))
+			_wake_mesh.surface_add_vertex(b_pt)
+		_wake_mesh.surface_end()
 
 
 func _update_beacons(
@@ -281,10 +318,29 @@ func _build_wake_ribbon() -> void:
 	_wake_mesh_instance.top_level = true
 	_wake_mesh_instance.mesh = _wake_mesh
 
-	var mat := StandardMaterial3D.new()
-	mat.vertex_color_use_as_albedo = true
-	mat.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
-	mat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
-	mat.cull_mode = BaseMaterial3D.CULL_DISABLED
+	# Foamy whitewater trail: the foam lace texture's red channel breaks the trail into lacy foam,
+	# alpha feathers to the edges, and vertex alpha fades it with age.
+	var sh := Shader.new()
+	sh.code = """shader_type spatial;
+render_mode unshaded, cull_disabled, depth_draw_never, shadows_disabled;
+uniform sampler2D lace_tex : filter_linear_mipmap, repeat_enable;
+void fragment() {
+	float across = abs(UV.x - 0.5) * 2.0;
+	float edge = 1.0 - smoothstep(0.35, 1.0, across);
+	float lace = texture(lace_tex, vec2(UV.x * 0.9, UV.y)).r;
+	float lace2 = texture(lace_tex, vec2(UV.x * 0.6 + 0.37, UV.y * 0.6 + 0.21)).r;
+	float foam = clamp(lace * 0.75 + lace2 * 0.45 + (1.0 - across) * 0.35, 0.0, 1.0);
+	ALBEDO = vec3(0.95, 0.99, 1.0);
+	ALPHA = COLOR.a * edge * foam * 0.85;
+}
+"""
+	var mat := ShaderMaterial.new()
+	mat.shader = sh
+	var lace := load("res://assets/textures/water/foam_lace.png") as Texture2D
+	if lace != null:
+		mat.set_shader_parameter("lace_tex", lace)
+	# Draw after the water so the transparent water never hides the trail.
+	mat.render_priority = 2
 	_wake_mesh_instance.material_override = mat
+	_wake_mesh_instance.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 	add_child(_wake_mesh_instance)

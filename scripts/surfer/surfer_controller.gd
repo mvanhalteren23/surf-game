@@ -387,7 +387,8 @@ func _physics_process(delta: float) -> void:
 		wave_surface,
 		wave_z,
 		min_air_speed_z,
-		show_training_guides
+		show_training_guides,
+		wave_s
 	)
 
 
@@ -1633,7 +1634,10 @@ func _on_trick_swiped(_dir: Vector2, trick_name: String) -> void:
 
 
 func _align_to_surface(sample: Dictionary, vertical_vel: float, rail_roll: float) -> void:
-	var float_offset := 0.02 if (state == State.INTRO_BEACH or state == State.PADDLE) else 0.07
+	# Seat the board in the water: the rig's board sits 5 cm above this origin and its hull is ~1.5 cm
+	# deep, so a small negative offset puts the bottom just under the drawn surface (rails at the
+	# waterline when riding, deeper when lying on it paddling) instead of hovering above it.
+	var float_offset := -0.075 if (state == State.INTRO_BEACH or state == State.PADDLE) else -0.05
 	global_position = sample["position"] + sample["normal"] * float_offset
 	var up: Vector3 = sample["normal"]
 	var fwd: Vector3 = (sample["tangent_z"] - up * sample["tangent_z"].dot(up)).normalized()
