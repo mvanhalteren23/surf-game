@@ -20,6 +20,16 @@ extends Camera3D
 @export var barrel_offset: Vector3 = Vector3(0.28, 0.82, -3.35)
 @export var air_offset: Vector3 = Vector3(9.2, 2.7, -7.2)
 
+@export_group("Tube Camera")
+enum TubeCam { FRONT, POV, CHASE }
+## Camera used inside the barrel: FRONT = filmer's view from deeper in the tube looking back at the
+## surfer with the foam ball behind, POV = first person looking out the eye, CHASE = classic follow.
+@export var tube_cam_mode: TubeCam = TubeCam.FRONT
+@export var tube_front_lead_z: float = 4.4
+@export var tube_front_wall_gap: float = 0.95
+@export var tube_front_fov: float = 74.0
+@export var tube_pov_fov: float = 92.0
+
 @export_group("Look-Ahead Targets")
 @export var drop_in_look_ahead: Vector3 = Vector3(-0.3, 0.2, 9.5)
 @export var face_look_ahead: Vector3 = Vector3(-1.2, 0.85, 10.5)
@@ -46,6 +56,28 @@ func _ready() -> void:
 	if wave_surface == null:
 		wave_surface = get_parent().get_node_or_null("WaveSurface") as WaveSurface
 	fov = base_fov
+
+
+## Cycles FRONT -> POV -> CHASE. Returns the new mode's display name.
+func cycle_tube_cam() -> String:
+	tube_cam_mode = ((int(tube_cam_mode) + 1) % 3) as TubeCam
+	return get_tube_cam_name()
+
+
+func get_tube_cam_name() -> String:
+	match tube_cam_mode:
+		TubeCam.FRONT:
+			return "FRONT"
+		TubeCam.POV:
+			return "POV"
+	return "CHASE"
+
+
+## How far the tube camera has taken over (0 = normal follow cam, 1 = full tube cam).
+func get_tube_cam_blend() -> float:
+	if surfer == null or tube_cam_mode == TubeCam.CHASE:
+		return 0.0
+	return smoothstep(0.15, 0.7, clampf(surfer.barrel_depth, 0.0, 1.0))
 
 
 func _physics_process(delta: float) -> void:
@@ -90,6 +122,27 @@ func _physics_process(delta: float) -> void:
 
 	var desired_pos := surfer.global_position + base_off
 	var desired_look := surfer.global_position + base_look
+
+	# Tube cam: swing to a dedicated angle while barrelled.
+	var tube_t := get_tube_cam_blend() if st == SurferController.State.BARREL or b_depth > 0.15 else 0.0
+	if tube_t > 0.001 and wave_surface != null:
+		var tube_pos: Vector3
+		var tube_look: Vector3
+		if tube_cam_mode == TubeCam.FRONT:
+			# Deeper in the barrel ahead of the surfer, just off the wall, looking back at them.
+			var s_cam := clampf(surfer.wave_s + 0.04, 0.28, 0.6)
+			var ahead := wave_surface.sample(surfer.wave_z + tube_front_lead_z, s_cam)
+			tube_pos = (ahead["position"] as Vector3) + (ahead["normal"] as Vector3) * tube_front_wall_gap + Vector3(0.0, 0.55, 0.0)
+			tube_look = surfer.global_position + Vector3(0.0, 0.85, 0.0)
+		else:
+			# First person: rider's eyes, looking down the line out of the tube.
+			var up_v := surfer.global_basis.y.normalized()
+			tube_pos = surfer.global_position + up_v * 1.5 + Vector3(0.0, 0.0, 0.75) # just ahead of the face so the rider's own head never fills the view
+			tube_look = tube_pos + Vector3(0.0, -0.05, 10.0)
+		desired_pos = desired_pos.lerp(tube_pos, tube_t)
+		desired_look = desired_look.lerp(tube_look, tube_t)
+		smooth_pos = lerpf(smooth_pos, 12.0, tube_t)
+		smooth_look = lerpf(smooth_look, 12.0, tube_t)
 
 	# Keep barrel camera dead-center above waterline and safely below the pitching lip roof
 	if wave_surface != null and b_depth > 0.20:
@@ -136,7 +189,12 @@ func _physics_process(delta: float) -> void:
 		target_fov = lerpf(56.0, 72.0, smoothstep(0.0, 1.0, surfer.intro_progress))
 	elif st == SurferController.State.PADDLE:
 		target_fov = 72.0
-	target_fov += b_depth * barrel_fov_bonus
+	var tube_blend := get_tube_cam_blend()
+	if tube_blend > 0.0:
+		var tube_fov := tube_front_fov if tube_cam_mode == TubeCam.FRONT else tube_pov_fov
+		target_fov = lerpf(target_fov + b_depth * barrel_fov_bonus, tube_fov, tube_blend)
+	else:
+		target_fov += b_depth * barrel_fov_bonus
 	if st == SurferController.State.AIR:
 		target_fov += air_fov_bonus
 	if surfer.tube_spit_boost_timer > 0.0:

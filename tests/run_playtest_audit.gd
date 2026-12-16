@@ -29,6 +29,7 @@ func _run_all_audits() -> void:
 	var wave := inst.get_node("WaveSurface") as WaveSurface
 	var wmesh := inst.get_node("WaveMesh") as WaveMesh
 	var surfer := inst.get_node("SurferController") as SurferController
+	surfer.screen_relative_steering = false # scripted inputs use wave axes (x = along line, y = up face)
 	var cam := inst.get_node("SurfCamera") as SurfCamera
 	var touch := inst.get_node("TouchLayer/TouchControls") as TouchControls
 	var hazards := inst.get_node("HazardManager") as HazardManager

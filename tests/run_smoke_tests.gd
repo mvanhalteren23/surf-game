@@ -144,6 +144,8 @@ func _test_main_scene_spots_hazards_and_air_cap() -> void:
 	var wave_surf := inst.get_node_or_null("WaveSurface") as WaveSurface
 	var wave_mesh := inst.get_node_or_null("WaveMesh") as WaveMesh
 	var surfer := inst.get_node_or_null("SurferController") as SurferController
+	if surfer != null:
+		surfer.screen_relative_steering = false # scripted inputs use wave axes
 	var cam := inst.get_node_or_null("SurfCamera") as SurfCamera
 	var env := inst.get_node_or_null("WorldEnvironment") as WorldEnvironment
 	var hazards := inst.get_node_or_null("HazardManager") as HazardManager
