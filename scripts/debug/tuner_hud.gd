@@ -25,6 +25,7 @@ var _gauge_bar: ProgressBar
 var _stand_up_btn: ActionButton
 var _paddle_btn: ActionButton
 var _duck_btn: ActionButton
+var _tube_cam_btn: Button
 var _skip_intro_btn: Button
 var _special_btn: Button
 var _guides_btn: Button
@@ -206,7 +207,35 @@ func _make_action_button(kind: ActionButton.Kind, caption: String, accent: Color
 	return b
 
 
+func _get_camera() -> SurfCamera:
+	var cam := get_viewport().get_camera_3d() if is_inside_tree() else null
+	return cam as SurfCamera
+
+
+func _cycle_tube_cam() -> void:
+	var cam := _get_camera()
+	if cam == null:
+		return
+	var name_txt := cam.cycle_tube_cam()
+	_tube_cam_btn.text = "TUBE CAM: " + name_txt
+	show_banner("TUBE CAM: " + name_txt, Color(0.45, 0.96, 0.94), 1.2)
+
+
+func _unhandled_key_input(event: InputEvent) -> void:
+	if event is InputEventKey and event.pressed and not event.echo and (event as InputEventKey).keycode == KEY_C:
+		if surfer != null and (surfer.state == SurferController.State.BARREL or surfer.barrel_depth > 0.2):
+			_cycle_tube_cam()
+
+
 func _update_action_buttons() -> void:
+	if _tube_cam_btn != null and surfer != null:
+		var in_tube := surfer.state == SurferController.State.BARREL or surfer.barrel_depth > 0.35
+		_tube_cam_btn.visible = in_tube
+		if in_tube:
+			var cam := _get_camera()
+			if cam != null:
+				_tube_cam_btn.text = "TUBE CAM: " + cam.get_tube_cam_name()
+
 	if _stand_up_btn != null and surfer != null:
 		var show_btn := surfer.state == SurferController.State.DROP_IN
 		_stand_up_btn.visible = show_btn
@@ -508,6 +537,20 @@ func _build_ui() -> void:
 			surfer.trigger_stand_up()
 	)
 	root.add_child(_stand_up_btn)
+
+	# Tube camera switch: only shown while barrelled (keyboard: C).
+	_tube_cam_btn = Button.new()
+	_tube_cam_btn.visible = false
+	_tube_cam_btn.text = "TUBE CAM: FRONT"
+	_tube_cam_btn.add_theme_font_size_override("font_size", 15)
+	_tube_cam_btn.set_anchors_preset(Control.PRESET_CENTER_TOP)
+	_tube_cam_btn.offset_left = -95
+	_tube_cam_btn.offset_right = 95
+	_tube_cam_btn.offset_top = ins.y + 62.0
+	_tube_cam_btn.offset_bottom = ins.y + 106.0
+	_tube_cam_btn.focus_mode = Control.FOCUS_NONE
+	_tube_cam_btn.pressed.connect(_cycle_tube_cam)
+	root.add_child(_tube_cam_btn)
 
 	_duck_btn = _make_action_button(ActionButton.Kind.DUCK_DIVE, "DUCK DIVE", Color(1.0, 0.76, 0.32), 44.0, ins, 176.0)
 	_duck_btn.tapped.connect(func() -> void:

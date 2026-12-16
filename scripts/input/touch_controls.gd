@@ -9,8 +9,11 @@ signal special_triggered
 signal intro_skip_requested
 signal right_tapped
 
-@export var stick_radius: float = 110.0
-@export var deadzone_ratio: float = 0.08
+## Thumb travel for full deflection (px). Smaller = more sensitive.
+@export var stick_radius: float = 72.0
+@export var deadzone_ratio: float = 0.06
+## < 1 makes small thumb movements count for more (fine carving control).
+@export var stick_response_exponent: float = 0.72
 @export var swipe_threshold: float = 42.0
 @export var stall_hold_delay: float = 0.12
 @export var double_tap_window_sec: float = 0.28
@@ -105,7 +108,7 @@ func _unhandled_input(event: InputEvent) -> void:
 			if norm_len <= deadzone_ratio:
 				steer_input = Vector2.ZERO
 			else:
-				var scaled := (norm_len - deadzone_ratio) / maxf(0.01, 1.0 - deadzone_ratio)
+				var scaled := pow((norm_len - deadzone_ratio) / maxf(0.01, 1.0 - deadzone_ratio), stick_response_exponent)
 				var dir := clamped.normalized()
 				steer_input = Vector2(dir.x * scaled, -dir.y * scaled)
 			queue_redraw()
@@ -222,13 +225,13 @@ func _draw() -> void:
 		# Faint resting thumbstick so new players know where to steer.
 		var vs := get_viewport_rect().size
 		var hc := Vector2(minf(170.0, vs.x * 0.16), vs.y - 210.0)
-		draw_arc(hc, stick_radius * 0.72, 0.0, TAU, 32, Color(0.72, 0.96, 1.0, 0.16), 2.0, true)
+		draw_arc(hc, stick_radius, 0.0, TAU, 32, Color(0.72, 0.96, 1.0, 0.16), 2.0, true)
 		draw_circle(hc, 18.0, Color(0.95, 0.99, 1.0, 0.14))
 		for d in [Vector2.UP, Vector2.DOWN, Vector2.LEFT, Vector2.RIGHT]:
-			var tip: Vector2 = hc + d * stick_radius * 0.56
+			var tip: Vector2 = hc + d * stick_radius * 0.72
 			var side: Vector2 = Vector2(-d.y, d.x) * 7.0
 			draw_colored_polygon(PackedVector2Array([tip + d * 9.0, tip + side, tip - side]), Color(0.85, 0.97, 1.0, 0.22))
-		draw_string(get_theme_default_font(), hc + Vector2(-60, stick_radius * 0.72 + 22.0), "STEER", HORIZONTAL_ALIGNMENT_CENTER, 120, 13, Color(0.85, 0.97, 1.0, 0.32))
+		draw_string(get_theme_default_font(), hc + Vector2(-60, stick_radius + 22.0), "STEER", HORIZONTAL_ALIGNMENT_CENTER, 120, 13, Color(0.85, 0.97, 1.0, 0.32))
 	if _left_touch_id != -1:
 		var knob := _left_origin + (_left_current - _left_origin).limit_length(stick_radius)
 		draw_arc(_left_origin, stick_radius, 0.0, TAU, 32, Color(0.72, 0.96, 1.0, 0.34), 2.5)

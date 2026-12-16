@@ -50,6 +50,19 @@ enum BoardType { SHORTBOARD, TWIN_FISH, BIG_WAVE_GUN }
 @export var com_stiffness: float = 11.5
 @export var com_damping: float = 4.9
 
+@export_group("Carving & Steering")
+## Stick works in screen directions: up = down the line, right/left = up/down the face (as seen
+## on screen), pull back = carve back toward the curl (cutback). Off = legacy axes (tests).
+@export var screen_relative_steering: bool = true
+## Max board rotation rate on the face (radians/s) at good speed. ~4.6 rad/s = 265 deg/s.
+@export var carve_turn_rate: float = 4.6
+## Converts board speed into face travel (s-units per metre): 12 m/s straight up the face ~ 1.0 s/s.
+@export var carve_face_scale: float = 0.085
+## Speed lost per (rad/s)^2 of turning — sharp turns bleed speed, smooth arcs keep it.
+@export var carve_turn_drag: float = 0.40
+## How fast the board drifts back to trim (down the line) with the stick released.
+@export var carve_trim_return: float = 1.1
+
 @export_group("Barrel Hazards & Tube Spit Boost")
 @export var barrel_head_height: float = 1.18
 @export var barrel_roof_clearance: float = 0.24
@@ -115,6 +128,22 @@ var fin_slip_deg: float = 0.0
 var is_fin_drifting: bool = false
 var planing_ratio: float = 0.0
 var upcoming_section_name: String = "OPEN WALL"
+## Board heading on the wave face (radians): 0 = down the line, +PI/2 = straight up the face,
+## -PI/2 = straight down, +/-PI = back toward the curl (cutback).
+var carve_heading: float = 0.0
+## Current turn rate (rad/s, signed); drives rail lean and turn scoring.
+var carve_turn_rate_now: float = 0.0
+## Stick mapped into wave axes: x = along the line (+ forward), y = up the face.
+var carve_input: Vector2 = Vector2.ZERO
+var _turn_arc: float = 0.0
+var _turn_dir: int = 0
+var _turn_time: float = 0.0
+var _turn_start_heading: float = 0.0
+var _turn_max_abs_heading: float = 0.0
+var _turn_max_s: float = 0.0
+var _turn_min_s: float = 1.0
+var _turn_quiet_timer: float = 0.0
+var _turn_score_cooldown: float = 0.0
 var current_air_height_above_lip: float = 0.0
 var max_recorded_air_height_m: float = 0.0
 
@@ -787,10 +816,11 @@ func _execute_popup() -> void:
 
 
 func _step_carve(delta: float) -> void:
-	var steer := touch_controls.steer_input if touch_controls else Vector2.ZERO
 	var stalling := touch_controls.is_stalling if touch_controls else false
 
 	var sample := wave_surface.sample(wave_z, wave_s)
+	var steer := _map_steer_to_wave(touch_controls.steer_input if touch_controls else Vector2.ZERO, sample)
+	carve_input = steer
 	var steepness: float = sample["steepness"]
 	var curl: float = sample["curl_amount"]
 	var pocket_energy: float = sample["pocket_energy"]
@@ -826,12 +856,19 @@ func _step_carve(delta: float) -> void:
 	planing_ratio = clampf((rel_flow_speed * _board_planing_area - 5.5) / 13.0, 0.0, 1.25)
 
 	var back_foot_load := clampf(-_com_pos.x, 0.0, 1.0)
-	var raw_slip := absf(steer.y - s_vel * 0.72) * (16.0 + back_foot_load * 11.5)
+	# Fin slip comes from how hard the rider is asking the board to turn beyond what it is doing.
+	# A committed turn always has heading error (the board is still coming round), so only the first
+	# ~50 degrees of it count as fin load; low speed makes the same demand much harder on the rail.
+	var heading_error := absf(angle_difference(carve_heading, _carve_target_heading(steer)))
+	var turn_demand := clampf(heading_error / 0.9, 0.0, 1.0) * clampf(steer.length() * 1.4, 0.0, 1.0)
+	var bog_speed := rail_bog_speed_threshold * 0.75
+	var slow_f := clampf((bog_speed + 0.5 - speed_z) / 2.0, 0.0, 1.0)
+	var raw_slip := turn_demand * 12.5 * (1.0 + back_foot_load * 0.55) * (1.0 + slow_f * 0.6)
 	fin_slip_deg = lerpf(fin_slip_deg, raw_slip, clampf(10.0 * delta, 0.0, 1.0))
 
 	var cav_thresh := _board_fin_cavitation_deg
-	is_fin_drifting = fin_slip_deg >= cav_thresh and speed_z >= rail_bog_speed_threshold and back_foot_load > 0.18
-	var over_carving := (fin_slip_deg >= cav_thresh * 1.18 and not is_fin_drifting) or (absf(steer.y) > 0.82 and planing_ratio < 0.28)
+	is_fin_drifting = fin_slip_deg >= cav_thresh and speed_z >= bog_speed and back_foot_load > 0.18
+	var over_carving := (fin_slip_deg >= cav_thresh * 1.18 and not is_fin_drifting and speed_z < bog_speed) or (absf(steer.y) > 0.82 and planing_ratio < 0.28)
 
 	if over_carving:
 		speed_z = maxf(min_speed_z, speed_z - 5.5 * delta)
@@ -858,8 +895,12 @@ func _step_carve(delta: float) -> void:
 	var special_drive := trick_system.get_carve_drive_mult()
 	var rail_edge_drag := absf(_com_pos.y) * 2.0 * _board_grip_mult
 	var effective_grip := rail_grip * _board_grip_mult * (1.0 + back_foot_load * 0.36) * fin_hold_mult * special_drive
-	var target_s_vel := steer.y * (0.94 + back_foot_load * 0.14) * special_drive + updraft_speed * 0.020
-	s_vel = lerpf(s_vel, target_s_vel, clampf(effective_grip * delta, 0.0, 1.0))
+	_update_carve_heading(steer, back_foot_load, delta)
+	var target_s_vel := sin(carve_heading) * speed_z * carve_face_scale * special_drive * (1.0 + back_foot_load * 0.10) + updraft_speed * 0.020
+	# Heading drives face travel directly; impulses (pumps, backwash) still nudge s_vel briefly.
+	s_vel = lerpf(s_vel, target_s_vel, clampf((effective_grip + 9.0) * delta, 0.0, 1.0))
+	# Sharp turns bleed speed; smooth arcs keep it.
+	speed_z = maxf(min_speed_z, speed_z - carve_turn_rate_now * carve_turn_rate_now * carve_turn_drag * delta)
 
 	# Gravity-driven speed boost dropping down the face; climb trades modest speed for lip projection
 	if s_vel < -0.05:
@@ -900,11 +941,13 @@ func _step_carve(delta: float) -> void:
 		speed_z = lerpf(speed_z, trim_target, decay_rate * delta)
 
 	speed_z = clampf(speed_z, min_speed_z, max_speed_z + _board_speed_bonus)
-	wave_z += speed_z * delta
+	# Along-the-line travel follows the board heading: carving back toward the curl moves you back into the pocket.
+	wave_z += speed_z * cos(carve_heading) * delta
 	wave_s = clampf(wave_s + s_vel * delta, 0.06, 0.87)
 
 	sample = wave_surface.sample(wave_z, wave_s)
 	_update_flow_and_judging(sample, delta, false)
+	_score_carved_turns(delta)
 	barrel_depth = lerpf(barrel_depth, 0.0, 6.0 * delta)
 	tube_spit_charge = maxf(0.0, tube_spit_charge - delta * 0.9)
 	_rail_roll_rad = lerpf(_rail_roll_rad, clampf(-_com_pos.y * 0.58, -0.62, 0.62), clampf(9.0 * delta, 0.0, 1.0))
@@ -967,8 +1010,10 @@ func _step_carve(delta: float) -> void:
 			_emit_trick_feedback(slab_res)
 		_set_state(State.BARREL)
 		prompt_updated.emit("LOCKED IN THE TUBE — HOLD DEEP TO CHARGE SPIT BOOST!", Color(0.45, 0.96, 0.94))
+	elif _tube_forming(sample, rel_z):
+		prompt_updated.emit("TUBE FORMING — HOLD RIGHT TO STALL INTO THE BARREL", Color(0.45, 0.96, 0.94))
 	elif on_flat_shoulder:
-		prompt_updated.emit("FAR OUT ON SHOULDER — CARVE BACK INTO THE POWER POCKET", Color(1.0, 0.78, 0.36))
+		prompt_updated.emit("FAR OUT ON SHOULDER — PULL BACK TO CUT BACK INTO THE POCKET", Color(1.0, 0.78, 0.36))
 	elif rail_catch_risk > 0.35:
 		prompt_updated.emit("RAIL BOGGING — EASE CARVE & BUILD SPEED", Color(1.0, 0.38, 0.30))
 	elif is_fin_drifting:
@@ -1006,10 +1051,13 @@ func _process_timing_pump(steer_y: float, steepness: float, delta: float) -> voi
 
 
 func _step_barrel(delta: float) -> void:
-	var steer := touch_controls.steer_input if touch_controls else Vector2.ZERO
 	var stalling := touch_controls.is_stalling if touch_controls else false
 
 	var sample := wave_surface.sample(wave_z, wave_s)
+	var steer := _map_steer_to_wave(touch_controls.steer_input if touch_controls else Vector2.ZERO, sample)
+	carve_input = steer
+	carve_heading = lerp_angle(carve_heading, 0.0, clampf(6.0 * delta, 0.0, 1.0))
+	carve_turn_rate_now = 0.0
 	var curl: float = sample["curl_amount"]
 	var updraft_speed: float = sample["updraft_speed"]
 	var pocket_closeness := clampf((curl - 0.66) / 0.50, 0.0, 1.0)
@@ -1485,9 +1533,20 @@ func _align_to_surface(sample: Dictionary, vertical_vel: float, rail_roll: float
 	var right: Vector3 = fwd.cross(up).normalized()
 	var surf_basis := Basis(right, up, -fwd)
 
-	var yaw_rad := clampf(vertical_vel * 0.82, -0.76, 0.76)
-	var roll_rad := clampf(-vertical_vel * 0.48 + rail_roll, -0.68, 0.68)
-	var target_basis := surf_basis.rotated(up, yaw_rad).rotated(fwd, roll_rad)
+	var target_basis: Basis
+	if state == State.CARVE:
+		# Point the board where it's actually heading on the face, leaning into the turn.
+		var ts: Vector3 = sample["tangent_s"]
+		var face_dir: Vector3 = ts - up * ts.dot(up)
+		face_dir = face_dir.normalized() if face_dir.length() > 0.001 else right
+		var dir := (fwd * cos(carve_heading) + face_dir * sin(carve_heading)).normalized()
+		var dir_right := dir.cross(up).normalized()
+		var lean := clampf(-carve_turn_rate_now * 0.13 * clampf(speed_z / 12.0, 0.5, 1.2) + rail_roll * 0.6, -0.78, 0.78)
+		target_basis = Basis(dir_right, up, -dir).rotated(dir, lean)
+	else:
+		var yaw_rad := clampf(vertical_vel * 0.82, -0.76, 0.76)
+		var roll_rad := clampf(-vertical_vel * 0.48 + rail_roll, -0.68, 0.68)
+		target_basis = surf_basis.rotated(up, yaw_rad).rotated(fwd, roll_rad)
 	global_basis = global_basis.slerp(target_basis, 0.28).orthonormalized()
 
 
@@ -1533,6 +1592,157 @@ func _enter_wipeout(reason: String) -> void:
 		rig.play_wipeout_anim()
 
 
+# ---------- Carving: screen-relative stick, board heading and scored turns ----------
+
+## Maps the thumbstick (screen directions) into wave axes: x = along the line, y = up the face.
+## Uses where the down-the-line and up-the-face directions actually appear on screen, so it stays
+## intuitive for any camera (including the tube cam).
+func _map_steer_to_wave(stick: Vector2, sample: Dictionary) -> Vector2:
+	if not screen_relative_steering or stick.length() < 0.001 or not is_inside_tree():
+		return stick
+	var cam := get_viewport().get_camera_3d()
+	if cam == null:
+		return stick
+	var up: Vector3 = sample["normal"]
+	var tz: Vector3 = sample["tangent_z"]
+	var ts: Vector3 = sample["tangent_s"]
+	var line_dir := (tz - up * tz.dot(up))
+	var face_dir := (ts - up * ts.dot(up))
+	if line_dir.length() < 0.01 or face_dir.length() < 0.01:
+		return stick
+	line_dir = line_dir.normalized()
+	face_dir = face_dir.normalized()
+	var p: Vector3 = sample["position"]
+	if cam.is_position_behind(p) or cam.is_position_behind(p + line_dir * 2.0) or cam.is_position_behind(p + face_dir * 2.0):
+		return stick
+	var sp := cam.unproject_position(p)
+	var l2 := cam.unproject_position(p + line_dir * 2.0) - sp
+	var f2 := cam.unproject_position(p + face_dir * 2.0) - sp
+	if l2.length() < 2.0 or f2.length() < 2.0:
+		return stick
+	l2 = l2.normalized()
+	f2 = f2.normalized()
+	var v := Vector2(stick.x, -stick.y) # stick y is up; screen y is down
+	var det := f2.x * l2.y - f2.y * l2.x
+	if absf(det) < 0.25:
+		return stick
+	var a := (v.x * l2.y - v.y * l2.x) / det # up-the-face amount
+	var b := (f2.x * v.y - f2.y * v.x) / det # along-the-line amount
+	var out := Vector2(b, a)
+	if out.length() < 0.0001:
+		return Vector2.ZERO
+	return out.normalized() * minf(stick.length(), 1.0)
+
+
+## Heading the stick asks for. A light touch asks for a gentle angle; full stick points the board.
+func _carve_target_heading(steer: Vector2) -> float:
+	var mag := clampf(steer.length(), 0.0, 1.0)
+	if mag < 0.12:
+		return 0.0
+	var aim := atan2(steer.y, steer.x)
+	return aim * clampf((mag - 0.12) / 0.38, 0.0, 1.0)
+
+
+func _update_carve_heading(steer: Vector2, back_foot_load: float, delta: float) -> void:
+	var mag := clampf(steer.length(), 0.0, 1.0)
+	var target := _carve_target_heading(steer)
+	var err := angle_difference(carve_heading, target)
+	var speed_f := clampf((speed_z - 3.0) / 7.0, 0.7, 1.2)
+	var rate := 0.0
+	if mag >= 0.12:
+		rate = carve_turn_rate * clampf(mag * 1.35, 0.35, 1.0) * speed_f * (1.0 + back_foot_load * 0.35)
+		if is_fin_drifting:
+			rate *= 1.15 # a sliding tail pivots faster
+		rate *= trick_system.get_carve_drive_mult()
+	else:
+		rate = carve_trim_return
+	var step := clampf(err, -rate * delta, rate * delta)
+	# Ease into the target so the board doesn't snap at the end of a turn.
+	if absf(err) < 0.25:
+		step *= absf(err) / 0.25 + 0.15
+	carve_heading = wrapf(carve_heading + step, -PI, PI)
+	var turn_now := step / maxf(delta, 0.0001)
+	carve_turn_rate_now = lerpf(carve_turn_rate_now, turn_now, clampf(18.0 * delta, 0.0, 1.0))
+
+
+func _reset_turn_tracking() -> void:
+	_turn_arc = 0.0
+	_turn_dir = 0
+	_turn_time = 0.0
+	_turn_quiet_timer = 0.0
+	_turn_start_heading = carve_heading
+	_turn_max_abs_heading = absf(carve_heading)
+	_turn_max_s = wave_s
+	_turn_min_s = wave_s
+
+
+## Recognises carved turns and scores them: cutbacks (turning back toward the curl and around)
+## and snaps (sharp redirect off the top). Uses the same trick catalog as swipe tricks.
+func _score_carved_turns(delta: float) -> void:
+	_turn_score_cooldown = maxf(0.0, _turn_score_cooldown - delta)
+	var r := carve_turn_rate_now
+	var dir := 1 if r > 0.0 else -1
+	if absf(r) >= 1.1:
+		if _turn_dir != 0 and dir != _turn_dir:
+			_finish_turn()
+		if _turn_dir == 0:
+			_reset_turn_tracking()
+			_turn_dir = dir
+		_turn_arc += absf(r) * delta
+		_turn_time += delta
+		_turn_quiet_timer = 0.0
+		_turn_max_abs_heading = maxf(_turn_max_abs_heading, absf(carve_heading))
+		_turn_max_s = maxf(_turn_max_s, wave_s)
+		_turn_min_s = minf(_turn_min_s, wave_s)
+	elif _turn_dir != 0:
+		_turn_quiet_timer += delta
+		if _turn_quiet_timer >= 0.12:
+			_finish_turn()
+
+
+func _finish_turn() -> void:
+	var arc := _turn_arc
+	var start_h := _turn_start_heading
+	var end_h := carve_heading
+	var dur := _turn_time
+	var max_abs := _turn_max_abs_heading
+	var max_s := _turn_max_s
+	var min_s := _turn_min_s
+	_turn_dir = 0
+	_turn_arc = 0.0
+	if _turn_score_cooldown > 0.0 or state != State.CARVE:
+		return
+	var trick_id := ""
+	if arc >= 2.4 and max_abs >= 1.75:
+		trick_id = "ROUNDHOUSE_CUTBACK" if arc >= 3.6 else "POWER_CUTBACK"
+	elif arc >= 1.35 and start_h >= 0.55 and end_h <= -0.30 and max_s >= 0.58 and dur <= 0.6:
+		trick_id = "VERTICAL_SNAP"
+	elif start_h <= -0.35 and end_h >= 0.45 and min_s <= 0.40 and arc >= 1.1:
+		# Driving bottom turn: loads up the next top turn / air.
+		bottom_turn_charge = minf(1.0, bottom_turn_charge + 0.35)
+		prompt_updated.emit("BIG BOTTOM TURN — HIT THE LIP!", Color(0.62, 0.94, 1.0))
+		return
+	if trick_id.is_empty():
+		return
+	_turn_score_cooldown = 0.45
+	var power := clampf(speed_z / 14.0, 0.7, 1.3) * clampf(arc / 2.6, 0.8, 1.25)
+	var res := trick_system.register_maneuver(trick_id, power)
+	_emit_trick_feedback(res)
+	_vibrate(30)
+	vfx.emit_burst(18)
+
+
+func _tube_forming(sample: Dictionary, rel_z: float) -> bool:
+	var curl: float = sample["curl_amount"]
+	return rel_z > -1.0 and rel_z < 14.0 and curl >= 0.52 and curl < 0.95 and wave_s >= 0.24 and wave_s <= 0.66 and wave_surface.wave_build >= 0.85
+
+
 func _set_state(new_state: State) -> void:
+	if new_state == State.CARVE and state != State.CARVE:
+		# Start the carve pointing where the board is already travelling on the face.
+		var denom := maxf(speed_z * carve_face_scale, 0.2)
+		carve_heading = asin(clampf(s_vel / denom, -0.95, 0.95))
+		carve_turn_rate_now = 0.0
+		_reset_turn_tracking()
 	state = new_state
 	state_changed.emit(State.keys()[new_state])

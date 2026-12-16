@@ -6,9 +6,9 @@ Playable high-skill greybox built for **Mac + Pixel 10 Pro** (Android/Vulkan) wi
 1. Install **Godot 4.3+** (Standard edition).
 2. Open Godot -> **Import** -> select `project.godot` inside this folder.
 3. Press **Play (F5)** to ride immediately:
-   - **W / S** (or drag left half of screen): Carve up/down the wave face. Pump rhythmically between the lower transition and steep upper wall to build speed.
-   - **A / D**: Trim back/forward (angle forward on steep drops to avoid pearling).
-   - **Space** (or hold right half): Stall into the hollow barrel.
+   - **W / S / A / D** (or drag left half of screen): Point the board — up/down the face, down the line, or back toward the curl for cutbacks. Pump rhythmically between the lower transition and steep upper wall to build speed.
+   - Angle the board down the line on steep drops to avoid pearling.
+   - **Space** (or hold right half): Stall into the hollow barrel. **C** cycles the tube camera.
    - **J / L / I / K** (or swipe right half while airborne): 360 spin, Alley-Oop, Tail Grab, Indy Grab.
    - **TUNE** button (top-right): Adjust peel speed, wave height, pump boost, rail grip, stall drag, and air gravity live.
 
@@ -17,6 +17,18 @@ Playable high-skill greybox built for **Mac + Pixel 10 Pro** (Android/Vulkan) wi
 - **STAND UP button** (during the drop): the ring is a timing gauge. Tap when the white dot is in the green window ("NOW!") for a clean, critical pop-up.
 - **DUCK DIVE button** pops up when chop is coming (or swipe down).
 - Left thumb steers (a faint STEER stick shows where); right-side swipes still do tricks, and tapping/holding anywhere on the right still paddles.
+- **Steering is screen-relative**: push the stick where you want the board to point *on screen* (it adapts to any camera, including the tube cams). The stick has a short 72 px throw and a response curve, so a light push already turns.
+
+### Carving, cutbacks & snaps
+- The board has a real heading. Full stick turns it fast (about 4.6 rad/s at speed); a light touch holds a gentle angle; letting go trims back down the line.
+- **Cutback**: pull the stick back toward the curl. Turning ~140° scores **POWER CUTBACK**; coming all the way round (~205°+) scores **ROUNDHOUSE CUTBACK**.
+- **Vertical snap**: drive up the face, then whip it back down fast near the lip.
+- **Bottom turn**: a hard turn out of the trough charges your next top turn or air.
+- Sharp turns bleed some speed. Cranking a hard turn while slow (under ~7 m/s) bogs the rail and can catch it; at speed with weight on the tail, the fins release into a drift instead.
+
+### Getting barreled
+- When the section starts to throw, the prompt says **TUBE FORMING** — hold the right side to stall and let the lip pitch over you.
+- Inside, the **TUBE CAM** button (or **C** on keyboard) cycles: **FRONT** (deeper in the barrel looking back at you, the classic tube shot), **POV** (first person out the tube) and **CHASE** (the normal follow cam).
 - Paddling is a procedural overhand crawl on the Mixamo rig (`SurferRig._pose_prone_procedural`): each tap plays one quick arm stroke, holding windmills both arms.
 
 ### Session loop

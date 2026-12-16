@@ -40,6 +40,7 @@ func _run_stress_tests() -> void:
 	var loop := inst as GameLoop
 	var wave := inst.get_node("WaveSurface") as WaveSurface
 	var surfer := inst.get_node("SurferController") as SurferController
+	surfer.screen_relative_steering = false # scripted inputs use wave axes
 	var touch := inst.get_node("TouchLayer/TouchControls") as TouchControls
 	var hazards := inst.get_node("HazardManager") as HazardManager
 	var ghost := inst.get_node("GhostRecorder") as GhostRecorder
