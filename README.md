@@ -42,7 +42,14 @@ Playable high-skill greybox built for **Mac + Pixel 10 Pro** (Android/Vulkan) wi
 - Behind the curl the wave has broken into **whitewash**. If you fall behind the curl it drags you back and shoves you around ("WHITEWASH ON YOUR TAIL"); fall about 6 m behind on the lower face, in the trough or on the near flats and you get **WHITEWASHED**. Lean forward and run down the line to stay ahead of it. Far out on the flats it has lost its power.
 
 ### Getting barreled
-- When the section starts to throw, the prompt says **TUBE FORMING** — lean back on the right thumb to stall and let the lip pitch over you.
+- **The power zone is ahead of the curl.** The best riding area (most drive, the POWER POCKET flow bonus, best launch speed for airs) sits on the steep face about 11–15 m ahead of the curl, depending on the break. That's where you carve, snap and fly; you don't have to hug the curl.
+- **The tube is earned.** You only get in within a few metres of the curl, and only when you're set up:
+  - **Positioning**: mid-face (not low in the trough, not up under the lip).
+  - **Timing**: slowed down enough to let the curl reach you (lean back on the right thumb to stall).
+  - **Balance**: trimming straight down the line with the board settled, not mid-turn.
+  If something's off the prompt tells you what ("TOO FAST", "TOO HIGH", "SQUARE UP"…). A sloppy entry starts the balance needle off-centre. Get caught high under the falling lip without the set-up and it takes you out (**CAUGHT INSIDE**).
+- Once inside, lean forward to hold your depth — stay stalled and the curl swallows you from behind (**CLAMPED SHUT**). Only an exit out the front counts as a clean tube.
+- When the section starts to throw, the prompt says **TUBE FORMING**.
 - Inside, the camera sits **behind you, locked on the tube's centre line**, looking out the mouth. It doesn't chase you around the wall, and in the tube the stick uses fixed directions (up = up the wall toward the lip), so the controls never flip.
 - **Tube balance**: the barrel keeps shoving you up toward the lip or down into the foam ball. A big bar along the bottom of the screen shows it (FOAM on the left, LIP on the right — the wall is on your right in the tube view). Push the left stick the opposite way (left/right, or down/up) to keep the needle in the green; a PUSH arrow shows which way. It gets harder the longer you stay in (full difficulty ~3 s, and still climbing) and the green band shrinks; pin the needle at an end for about a third of a second and you're bucked off (**LOST BALANCE**). Longer holds score more. The turbulence is seeded from the swell, so it's deterministic and ghost-safe.
 

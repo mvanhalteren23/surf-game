@@ -26,6 +26,13 @@ enum SectionType { OPEN_WALL, HOLLOW_SLAB, RACETRACK_PINCH, FAT_LULL, AIR_WEDGE 
 ## Negative = clean offshore (holds lip up), positive = bumpy cross-shore
 @export var wind_strength: float = -0.22
 
+@export_group("Power Zone")
+## The optimal riding area sits on the steep face well AHEAD of the curl, leaving the tube itself as a
+## separate, harder-to-earn prize. Centre and half-width are fractions of the break's open_shoulder_length
+## (Dawn Reef: ~13 m ahead, ±7.5 m).
+@export var power_zone_center_frac: float = 0.38
+@export var power_zone_half_frac: float = 0.22
+
 @export_group("Inside Flats & Whitewash")
 ## Rideable flat water between the wave and the beach. s < 0 is past the trough: every -1.0 of s is
 ## this many metres further inshore (it matches the shoreward water skirt the wave shader draws).
@@ -321,6 +328,17 @@ func _flats_point(z: float, d: float, line_offset_x: float) -> Vector3:
 	return Vector3(x, maxf(-0.25, swell), z)
 
 
+## 0..1: how far into the optimal riding area (the power zone ahead of the curl) this spot is.
+func get_power_zone(z: float, s: float, t: float = -1.0) -> float:
+	var time_val := elapsed_time if t < 0.0 else t
+	var rel_z := z - get_break_z(time_val)
+	var centre := open_shoulder_length * power_zone_center_frac
+	var half := maxf(1.0, open_shoulder_length * power_zone_half_frac)
+	var along := 1.0 - smoothstep(0.0, 1.0, absf(rel_z - centre) / half)
+	var face := smoothstep(0.18, 0.30, s) * (1.0 - smoothstep(0.80, 0.90, s))
+	return along * face * smoothstep(0.25, 0.85, wave_build)
+
+
 ## 0 = clear of the whitewash, 1+ = it has you. Builds as the rider falls behind the curl (rel_z < 0),
 ## but only where the broken wave still has power: the lower face, the trough and the near flats.
 ## (Higher up the face, behind the curl, the lip itself crushes you: WHITEWATER_CRUSH.)
@@ -440,6 +458,7 @@ func sample(z: float, s: float, t: float = -1.0) -> Dictionary:
 		"lull_intensity": sec.z,
 		"wedge_intensity": sec.w,
 		"pocket_energy": pocket_energy,
+		"power_zone": get_power_zone(z, s, time_val),
 		"water_velocity": water_vel,
 		"updraft_speed": updraft_mag,
 		"chop_offset": chop,

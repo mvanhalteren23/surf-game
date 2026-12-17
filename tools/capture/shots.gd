@@ -102,7 +102,8 @@ func _process(_d: float) -> bool:
 				touch.steer_input = Vector2.ZERO
 			elif surfer.state == SurferController.State.BARREL:
 				_barrel_frames += 1
-				touch.lean_input = -0.2
+				# Hold the pocket: lean forward when the curl is catching up.
+				touch.lean_input = clampf((3.5 - (surfer.wave_z - wave.get_break_z())) * 0.45, -0.5, 1.0)
 				touch.steer_input = Vector2(0.0, clampf(-surfer.tube_balance * 1.6 - surfer.tube_balance_vel * 0.5, -1.0, 1.0))
 				if _barrel_frames == 60:
 					_snap("tube")

@@ -28,6 +28,7 @@ func _process(_delta: float) -> bool:
 	_test_lean_tube_balance_and_menu()
 	_test_flats_whitewash_popup_skin()
 	_test_standup_anytime_and_balance_bar()
+	_test_power_zone_and_tube_entry()
 	if _failures.is_empty():
 		print("=== ALL TESTS PASSED ===")
 		quit(0)
@@ -292,6 +293,19 @@ func _setup_open_face(loop: GameLoop, wave: WaveSurface, surfer: SurferControlle
 	surfer.speed_z = wave.peel_speed * 0.95
 	surfer.s_vel = 0.0
 	surfer.carve_heading = 0.0
+	# Clear leftovers from the previous ride so runs are comparable.
+	surfer.carve_turn_rate_now = 0.0
+	surfer._com_pos = Vector2.ZERO
+	surfer._com_vel = Vector2.ZERO
+	surfer.fin_slip_deg = 0.0
+	surfer._reset_turn_tracking()
+	surfer._reset_tube_balance()
+
+
+## Lean to hold the pocket once inside: forward when the curl is catching you, a touch back when ahead.
+func _tube_lean(wave: WaveSurface, surfer: SurferController) -> float:
+	var rel := surfer.wave_z - wave.get_break_z()
+	return clampf((3.5 - rel) * 0.45, -0.5, 1.0)
 
 
 ## Stall into the barrel (lean back on the right thumb). Returns true once inside.
@@ -360,6 +374,7 @@ func _test_lean_tube_balance_and_menu() -> void:
 		surfer.wave_s = s_before
 		_assert(expect.distance_to(expect_moved) < 0.001, "Tube cam target ignores where the rider sits on the wall (locked to tube centre)")
 		for _i in range(40):
+			touch.lean_input = _tube_lean(wave, surfer)
 			touch.steer_input = Vector2(0.0, clampf(-surfer.tube_balance * 1.6 - surfer.tube_balance_vel * 0.5, -1.0, 1.0))
 			_tick_all(wave, surfer, cam)
 		if surfer.state == SurferController.State.BARREL:
@@ -397,6 +412,7 @@ func _test_lean_tube_balance_and_menu() -> void:
 		for i in range(240):
 			if surfer.state != SurferController.State.BARREL:
 				break
+			touch.lean_input = _tube_lean(wave, surfer)
 			touch.steer_input = Vector2(0.0, clampf(-surfer.tube_balance * 1.6 - surfer.tube_balance_vel * 0.5, -1.0, 1.0))
 			_tick_all(wave, surfer, cam)
 			balanced_ticks += 1
@@ -418,6 +434,7 @@ func _test_lean_tube_balance_and_menu() -> void:
 			if surfer.state != SurferController.State.BARREL:
 				same = false
 				break
+			touch.lean_input = _tube_lean(wave, surfer)
 			touch.steer_input = Vector2(0.0, clampf(-surfer.tube_balance * 1.6 - surfer.tube_balance_vel * 0.5, -1.0, 1.0))
 			_tick_all(wave, surfer, cam)
 			if absf(surfer.tube_balance - trace_a[i]) > 1e-5:
@@ -595,6 +612,7 @@ func _test_standup_anytime_and_balance_bar() -> void:
 			if surfer.state != SurferController.State.BARREL:
 				break
 			# Balance with LEFT/RIGHT only this time.
+			touch.lean_input = _tube_lean(wave, surfer)
 			touch.steer_input = Vector2(clampf(-surfer.tube_balance * 1.6 - surfer.tube_balance_vel * 0.5, -1.0, 1.0), 0.0)
 			_tick_all(wave, surfer, cam)
 			survived += 1
@@ -608,4 +626,84 @@ func _test_standup_anytime_and_balance_bar() -> void:
 			_assert(r.end.y > vs.y * 0.6 and absf(r.get_center().x - vs.x * 0.5) < 2.0, "Balance bar sits centred along the bottom of the screen")
 	touch.lean_input = 0.0
 	touch.steer_input = Vector2.ZERO
+	inst.queue_free()
+
+
+func _test_power_zone_and_tube_entry() -> void:
+	var packed := load("res://scenes/main_greybox.tscn") as PackedScene
+	var inst := packed.instantiate()
+	root.add_child(inst)
+	var loop := inst as GameLoop
+	var wave := inst.get_node("WaveSurface") as WaveSurface
+	var surfer := inst.get_node("SurferController") as SurferController
+	var cam := inst.get_node("SurfCamera") as SurfCamera
+	var touch := inst.get_node("TouchLayer/TouchControls") as TouchControls
+	surfer.screen_relative_steering = false
+
+	# Power zone: peaks well ahead of the curl at every break, weak at the curl itself.
+	for spot in ["DAWN_REEF", "EMERALD_POINT", "SUNSET_SLAB"]:
+		loop.apply_surf_spot(spot, false)
+		wave.set_wave_build(1.0)
+		wave.reset_time()
+		var bz := wave.get_break_z()
+		var best_r := 0.0
+		var best := -1.0
+		for r in range(0, 31):
+			var pz := wave.get_power_zone(bz + r, 0.45)
+			if pz > best:
+				best = pz
+				best_r = r
+		_assert(best_r >= 9.0 and best_r <= 18.0 and wave.get_power_zone(bz + 2.0, 0.45) < 0.3,
+			"%s: optimal area peaks %d m ahead of the curl (at curl: %.2f)" % [spot, best_r, wave.get_power_zone(bz + 2.0, 0.45)])
+
+	# POWER POCKET flag follows the power zone, not the curl.
+	_setup_open_face(loop, wave, surfer)
+	touch.steer_input = Vector2.ZERO
+	touch.lean_input = 0.0
+	var bz2 := wave.get_break_z()
+	surfer.trick_system.update_flow(wave.get_curl_amount(bz2 + 13.0), 0.45, 0.016, false, wave.get_power_zone(bz2 + 13.0, 0.45))
+	var ahead_flag := surfer.trick_system.is_critical_pocket
+	surfer.trick_system.update_flow(wave.get_curl_amount(bz2 + 2.0), 0.45, 0.016, false, wave.get_power_zone(bz2 + 2.0, 0.45))
+	_assert(ahead_flag and not surfer.trick_system.is_critical_pocket, "POWER POCKET is the zone ~13 m ahead, not hugging the curl")
+
+	# Tube entry needs set-up. Too fast: stays out.
+	_setup_open_face(loop, wave, surfer)
+	surfer.wave_z = wave.get_break_z() + 4.0
+	surfer.wave_s = 0.45
+	surfer.speed_z = wave.peel_speed * 1.35
+	touch.lean_input = 0.0
+	_tick_all(wave, surfer, cam)
+	_assert(surfer.state != SurferController.State.BARREL and surfer._tube_entry_problem(0.0).begins_with("TOO FAST"),
+		"Too fast near the curl: no tube ('%s')" % surfer._tube_entry_problem(0.0))
+	# Mid-turn: stays out.
+	_setup_open_face(loop, wave, surfer)
+	surfer.wave_z = wave.get_break_z() + 4.0
+	surfer.wave_s = 0.45
+	surfer.speed_z = wave.peel_speed * 0.95
+	surfer.carve_heading = 1.1
+	_assert(not surfer._tube_entry_ready(0.0) and surfer._tube_entry_problem(0.0).begins_with("SQUARE UP"), "Mid-turn: not set up for the tube")
+	# Set up properly: in.
+	surfer.carve_heading = 0.0
+	surfer.carve_turn_rate_now = 0.0
+	_assert(surfer._tube_entry_ready(0.0), "Mid-face, slowed and trimming straight: ready to pull in")
+	# Too high under the falling lip without the set-up: caught inside.
+	_setup_open_face(loop, wave, surfer)
+	var reason := [""]
+	var cb := func(r: String) -> void: reason[0] = r
+	surfer.wipeout_occurred.connect(cb)
+	surfer.wave_z = wave.get_break_z() + 1.0
+	surfer.wave_s = 0.66
+	surfer.speed_z = wave.peel_speed
+	_tick_all(wave, surfer, cam)
+	_assert(reason[0] == "CAUGHT_INSIDE" or reason[0] == "BLOWN_OVER_LIP" or reason[0] == "LIP_CLIP",
+		"High under the falling lip without set-up takes you out (%s)" % reason[0])
+	surfer.wipeout_occurred.disconnect(cb)
+	# The old auto-tube spot (12 m ahead, stalling) is now open riding room.
+	_setup_open_face(loop, wave, surfer)
+	surfer.wave_z = wave.get_break_z() + 12.0
+	surfer.wave_s = 0.45
+	touch.lean_input = -1.0
+	_tick_all(wave, surfer, cam)
+	_assert(surfer.state == SurferController.State.CARVE, "12 m ahead of the curl is open riding room, not an automatic tube")
+	touch.lean_input = 0.0
 	inst.queue_free()
