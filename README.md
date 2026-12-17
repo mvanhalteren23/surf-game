@@ -24,7 +24,7 @@ Playable high-skill greybox built for **Mac + Pixel 10 Pro** (Android/Vulkan) wi
 
 ### Paddling in and standing up
 - From the start of the paddle-in there are two buttons under your right thumb: **PADDLE** (tap to stroke, hold to sprint) and **STAND UP**.
-- STAND UP stays dimmed while you paddle ("WAIT FOR THE WAVE", then "GET READY..."). Once the wave picks you up, it **flashes** during the best moment to pop up — hit it then for a perfect take-off.
+- STAND UP works any time. Press it early with a wave rolling in and you take off right away (a slower, early entry); press it with no wave near and you hop up on flat water and lose your paddle speed. Once the wave picks you up it **flashes** during the best moment to pop up — hit it then for a perfect take-off.
 
 ### Two-thumb riding
 - **Left thumb points the board.** Push where you want it to go on screen: down the line, up the face, or pull back toward the curl for a cutback. Full stick = sharp turn. The stick has a short 72 px throw and a response curve, so a light push already turns.
@@ -44,7 +44,7 @@ Playable high-skill greybox built for **Mac + Pixel 10 Pro** (Android/Vulkan) wi
 ### Getting barreled
 - When the section starts to throw, the prompt says **TUBE FORMING** — lean back on the right thumb to stall and let the lip pitch over you.
 - Inside, the camera sits **behind you, locked on the tube's centre line**, looking out the mouth. It doesn't chase you around the wall, and in the tube the stick uses fixed directions (up = up the wall toward the lip), so the controls never flip.
-- **Tube balance**: the barrel keeps shoving you up toward the lip or down into the foam ball. A needle on the left shows it — keep it in the green with the left thumb (push opposite to the drift). It's an unstable balance that gets harder the longer you stay in (full difficulty ~3 s, and still climbing), the green band shrinks, and pinning the needle at the edge bucks you off (**LOST BALANCE**). Longer holds score more. The turbulence is seeded from the swell, so it's deterministic and ghost-safe.
+- **Tube balance**: the barrel keeps shoving you up toward the lip or down into the foam ball. A big bar along the bottom of the screen shows it (FOAM on the left, LIP on the right — the wall is on your right in the tube view). Push the left stick the opposite way (left/right, or down/up) to keep the needle in the green; a PUSH arrow shows which way. It gets harder the longer you stay in (full difficulty ~3 s, and still climbing) and the green band shrinks; pin the needle at an end for about a third of a second and you're bucked off (**LOST BALANCE**). Longer holds score more. The turbulence is seeded from the swell, so it's deterministic and ghost-safe.
 
 ### Session loop
 - **Daily Missions** — 3 new goals every UTC day (same for every player). Progress shows under the Special Meter; finish all 3 for **+1 retry token**.

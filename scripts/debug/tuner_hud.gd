@@ -228,7 +228,8 @@ func _update_action_buttons() -> void:
 			_stand_up_btn.hint = "NOW!" if in_sweet else ("WAIT..." if surfer.drop_progress < surfer.popup_sweet_from else "LATE!")
 		elif paddling_in:
 			var wave_close := surfer.tail_lift_ratio > 0.05 or surfer.paddle_eta_sec < 2.0
-			_stand_up_btn.dimmed = true
+			# Always pressable; it just flashes when the timing is perfect.
+			_stand_up_btn.dimmed = false
 			_stand_up_btn.needle = -1.0
 			_stand_up_btn.ready_glow = false
 			_stand_up_btn.flash = false
@@ -533,11 +534,13 @@ func _build_ui() -> void:
 	# Tube balance needle, next to the left thumb that controls it. Only shown while barrelled.
 	_balance_meter = BalanceMeter.new()
 	_balance_meter.visible = false
-	_balance_meter.set_anchors_preset(Control.PRESET_CENTER_LEFT)
-	_balance_meter.offset_left = ins.x + 70.0
-	_balance_meter.offset_right = ins.x + 140.0
-	_balance_meter.offset_top = -190.0
-	_balance_meter.offset_bottom = 50.0
+	# Big horizontal bar along the bottom of the screen: FOAM on the left, LIP on the right
+	# (the wall is on the right in the behind-the-rider tube view).
+	_balance_meter.set_anchors_preset(Control.PRESET_CENTER_BOTTOM)
+	_balance_meter.offset_left = -450.0
+	_balance_meter.offset_right = 450.0
+	_balance_meter.offset_top = -ins.w - 222.0
+	_balance_meter.offset_bottom = -ins.w - 98.0
 	root.add_child(_balance_meter)
 
 	_duck_btn = _make_action_button(ActionButton.Kind.DUCK_DIVE, "DUCK DIVE", Color(1.0, 0.76, 0.32), 44.0, ins, 20.0)
