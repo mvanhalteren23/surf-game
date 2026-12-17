@@ -666,6 +666,11 @@ func _stall_amount() -> float:
 	return amt
 
 
+## 0..1 how hard the rider is leaning back right now (>= 0.5 counts as a stall).
+func get_stall_amount() -> float:
+	return _stall_amount()
+
+
 ## 0..1 how close the pinned needle is to bucking the rider off.
 func get_tube_balance_fail_ratio() -> float:
 	return clampf(_tube_balance_fail_timer / maxf(0.01, tube_balance_fail_sec), 0.0, 1.0)

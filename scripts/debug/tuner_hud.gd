@@ -311,6 +311,12 @@ func _update_phase_gauge() -> void:
 			_gauge_bar.value = 0.0
 
 
+## The guided first wave shows one instruction at a time, so it hides the rider prompt line.
+func set_prompt_suppressed(on: bool) -> void:
+	if _prompt_label != null:
+		_prompt_label.visible = not on
+
+
 func show_banner(msg: String, color: Color, duration: float = 2.2) -> void:
 	_banner_label.text = msg
 	_banner_label.add_theme_color_override("font_color", color)

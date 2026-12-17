@@ -19,6 +19,7 @@ Playable high-skill greybox built for **Mac + Pixel 10 Pro** (Android/Vulkan) wi
 - Left thumb steers (a faint STEER stick shows where); right-side swipes still do tricks, and tapping/holding anywhere on the right still paddles.
 
 ### Start menu
+- **First launch** drops you straight into a **guided wave** at Dawn Reef: one card at a time teaches paddle in → pop up → carve up and down the face → lean back to stall. Each step only ticks off when you actually do it, the heat clock waits until you finish, and **SKIP** ends it. It's saved, so it never shows again; replay it from **HOW TO RIDE → PLAY THE GUIDED WAVE**.
 - The game opens on a title screen: your level and today's missions, **PICK A BREAK** (Dawn Reef, Emerald Point, Sunset Slab, with your PB on each), **PADDLE OUT**, **DAILY WAVE**, and **HOW TO RIDE**.
 - Pause (**II**) → **MAIN MENU** returns to it (a daily try is finished and scored instead).
 

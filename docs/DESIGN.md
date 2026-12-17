@@ -22,6 +22,7 @@ A mobile-first surf game that feels like *surfing*, not like a menu of tricks. S
 - Missions, XP, levels, personal bests; start menu, pause, results.
 - Inside flats between the wave and the beach (rideable, speed bleeds off, clean finish); whitewash behind the curl that catches riders who fall behind.
 - Paddle-in with PADDLE + STAND UP buttons; STAND UP flashes in the optimal pop-up window.
+- Guided first wave on first launch (paddle → pop-up → carve → lean back to stall), skippable, saved in progression, replayable from HOW TO RIDE.
 - Art: greybox (primitive meshes, a Mixamo rig painted as a blond surfer dude, a stylised water shader). No audio pass yet.
 
 ## What "polished v1.0" means

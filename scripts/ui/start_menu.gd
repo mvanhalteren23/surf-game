@@ -6,6 +6,7 @@ extends CanvasLayer
 
 signal surf_pressed(spot_id: String)
 signal daily_pressed
+signal guided_pressed
 
 const SELECTED_KEY := "start_menu_spot"
 
@@ -294,11 +295,18 @@ func _build_howto() -> Control:
 	keys.add_theme_font_size_override("font_size", 14)
 	keys.add_theme_color_override("font_color", Color(0.70, 0.82, 0.88))
 	box.add_child(keys)
+	var btns := HBoxContainer.new()
+	btns.add_theme_constant_override("separation", 12)
+	box.add_child(btns)
 	var back := _make_button("BACK", Color(0.30, 0.42, 0.55), 50, 17)
 	back.custom_minimum_size.x = 220
-	back.size_flags_horizontal = Control.SIZE_SHRINK_BEGIN
 	back.pressed.connect(func() -> void: _show_howto(false))
-	box.add_child(back)
+	btns.add_child(back)
+	var guided := _make_button("PLAY THE GUIDED WAVE", Color(0.20, 0.78, 0.74), 50, 17)
+	guided.name = "GuidedWaveButton"
+	guided.custom_minimum_size.x = 300
+	guided.pressed.connect(func() -> void: guided_pressed.emit())
+	btns.add_child(guided)
 	return box
 
 
