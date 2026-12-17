@@ -29,6 +29,7 @@ func _process(_delta: float) -> bool:
 	_test_flats_whitewash_popup_skin()
 	_test_standup_anytime_and_balance_bar()
 	_test_power_zone_and_tube_entry()
+	_test_sticky_lean_stick()
 	if _failures.is_empty():
 		print("=== ALL TESTS PASSED ===")
 		quit(0)
@@ -706,4 +707,71 @@ func _test_power_zone_and_tube_entry() -> void:
 	_tick_all(wave, surfer, cam)
 	_assert(surfer.state == SurferController.State.CARVE, "12 m ahead of the curl is open riding room, not an automatic tube")
 	touch.lean_input = 0.0
+	inst.queue_free()
+
+
+func _touch(tc: TouchControls, idx: int, pos: Vector2, pressed: bool) -> void:
+	var e := InputEventScreenTouch.new()
+	e.index = idx
+	e.position = pos
+	e.pressed = pressed
+	tc._input(e)
+
+
+func _drag(tc: TouchControls, idx: int, pos: Vector2) -> void:
+	var e := InputEventScreenDrag.new()
+	e.index = idx
+	e.position = pos
+	tc._input(e)
+
+
+func _test_sticky_lean_stick() -> void:
+	var packed := load("res://scenes/main_greybox.tscn") as PackedScene
+	var inst := packed.instantiate()
+	root.add_child(inst)
+	var tc := inst.get_node("TouchLayer/TouchControls") as TouchControls
+	var vs := tc.get_viewport_rect().size
+	tc.lean_mode = true
+
+	# A touch just left of centre still grabs the right stick.
+	var p0 := Vector2(vs.x * 0.47, vs.y * 0.55)
+	_touch(tc, 1, p0, true)
+	_assert(tc._right_touch_id == 1, "Right-thumb zone starts left of centre (x=%.0f%%)" % (100.0 * p0.x / vs.x))
+	_touch(tc, 1, p0, false)
+
+	# Quick flick up, then keep sliding: lean must keep tracking (it used to freeze after a flick).
+	var p := Vector2(vs.x * 0.80, vs.y * 0.60)
+	tc._right_hold_time = 0.0
+	_touch(tc, 2, p, true)
+	_drag(tc, 2, p + Vector2(0, -tc.swipe_threshold - 10.0))
+	var after_flick := tc.lean_input
+	_drag(tc, 2, p + Vector2(0, tc.lean_radius * 0.6))
+	_assert(after_flick > 0.3 and tc.lean_input < -0.3, "Lean keeps tracking after a quick flick (%.2f then %.2f)" % [after_flick, tc.lean_input])
+	_touch(tc, 2, p, false)
+	_assert(tc.lean_input == 0.0, "Lifting the thumb returns to neutral")
+
+	# Sticky: drag way past full travel, then come back a little = immediate response.
+	_touch(tc, 3, p, true)
+	_drag(tc, 3, p + Vector2(0, -tc.lean_radius * 3.0))
+	var full := tc.lean_input
+	_drag(tc, 3, p + Vector2(0, -tc.lean_radius * 3.0 + tc.lean_radius))
+	_assert(full > 0.99 and absf(tc.lean_input) < 0.15, "Sticky stick: centre follows the thumb, so reversing is instant (%.2f -> %.2f)" % [full, tc.lean_input])
+	# ...and the thumb can wander over the left half without losing the stick.
+	_drag(tc, 3, Vector2(vs.x * 0.2, p.y + 400.0))
+	_assert(tc._right_touch_id == 3 and tc.lean_input < -0.9, "Thumb can slide anywhere without dropping the stick")
+	_touch(tc, 3, p, false)
+
+	# A touch that starts on a visible button is left to the button.
+	var btn: Control = null
+	for n in inst.get_node("SocialHUD").find_children("*", "BaseButton", true, false):
+		var c := n as Control
+		if c.is_visible_in_tree() and c.get_global_rect().get_center().x > vs.x * 0.5:
+			btn = c
+			break
+	if btn != null:
+		_touch(tc, 4, btn.get_global_rect().get_center(), true)
+		_assert(tc._right_touch_id == -1, "Touches that start on a corner button go to the button, not the stick")
+		_touch(tc, 4, btn.get_global_rect().get_center(), false)
+	else:
+		_assert(false, "Found a visible corner button to test against")
 	inst.queue_free()
