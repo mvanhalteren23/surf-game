@@ -22,6 +22,10 @@ Playable high-skill greybox built for **Mac + Pixel 10 Pro** (Android/Vulkan) wi
 - The game opens on a title screen: your level and today's missions, **PICK A BREAK** (Dawn Reef, Emerald Point, Sunset Slab, with your PB on each), **PADDLE OUT**, **DAILY WAVE**, and **HOW TO RIDE**.
 - Pause (**II**) → **MAIN MENU** returns to it (a daily try is finished and scored instead).
 
+### Paddling in and standing up
+- From the start of the paddle-in there are two buttons under your right thumb: **PADDLE** (tap to stroke, hold to sprint) and **STAND UP**.
+- STAND UP stays dimmed while you paddle ("WAIT FOR THE WAVE", then "GET READY..."). Once the wave picks you up, it **flashes** during the best moment to pop up — hit it then for a perfect take-off.
+
 ### Two-thumb riding
 - **Left thumb points the board.** Push where you want it to go on screen: down the line, up the face, or pull back toward the curl for a cutback. Full stick = sharp turn. The stick has a short 72 px throw and a response curve, so a light push already turns.
 - **Right thumb is your weight.** Slide up to lean forward for speed; slide down to lean back to slow down and stall (that's how you let the lip pitch over you for a tube). Holding still is neutral. A quick flick up at the lip still launches an air, and swipes in the air are tricks. Keyboard: **R** / **F** lean forward / back, **Space** stalls.
@@ -32,6 +36,10 @@ Playable high-skill greybox built for **Mac + Pixel 10 Pro** (Android/Vulkan) wi
 - **Vertical snap**: drive up the face, then whip it back down fast near the lip.
 - **Bottom turn**: a hard turn out of the trough charges your next top turn or air.
 - Sharp turns bleed some speed. Cranking a hard turn while slow (under ~7 m/s) bogs the rail and can catch it; at speed with weight on the tail, the fins release into a drift instead.
+
+### The inside flats and the whitewash
+- Carve off the bottom of the wave and keep going toward the beach: the **inside flats** are rideable water, but with no wave pushing you the board slows down — faster the further in you go. Turn back to the wave to keep the ride going, or glide to a stop: that ends the ride cleanly and scores it (no wipeout).
+- Behind the curl the wave has broken into **whitewash**. If you fall behind the curl it drags you back and shoves you around ("WHITEWASH ON YOUR TAIL"); fall about 6 m behind on the lower face, in the trough or on the near flats and you get **WHITEWASHED**. Lean forward and run down the line to stay ahead of it. Far out on the flats it has lost its power.
 
 ### Getting barreled
 - When the section starts to throw, the prompt says **TUBE FORMING** — lean back on the right thumb to stall and let the lip pitch over you.

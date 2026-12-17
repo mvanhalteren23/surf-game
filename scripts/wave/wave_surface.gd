@@ -26,7 +26,24 @@ enum SectionType { OPEN_WALL, HOLLOW_SLAB, RACETRACK_PINCH, FAT_LULL, AIR_WEDGE 
 ## Negative = clean offshore (holds lip up), positive = bumpy cross-shore
 @export var wind_strength: float = -0.22
 
+@export_group("Inside Flats & Whitewash")
+## Rideable flat water between the wave and the beach. s < 0 is past the trough: every -1.0 of s is
+## this many metres further inshore (it matches the shoreward water skirt the wave shader draws).
+@export var flats_unit_m: float = 10.0
+## How far onto the flats the rider can go (in s units; 4.5 = 45 m).
+@export var flats_max_s: float = 4.5
+## Whitewash: the broken wave rolling along behind the curl.
+@export var whitewash_length_m: float = 40.0
+## How far behind the curl (metres) before the whitewash takes the rider out.
+@export var whitewash_catch_m: float = 6.0
+## How far across the flats the whitewash still has power (metres past the trough).
+@export var whitewash_reach_m: float = 16.0
+## Height of the rolling foam pile right behind the curl (metres, scaled by the set size).
+@export var whitewash_height: float = 2.2
+
 var elapsed_time: float = 0.0
+## Time used by _eval_point_fast for the flats swell (set by sample()/get_point()).
+var _eval_t: float = 0.0
 ## 0.0 = flat rolling ocean (start of 8s intro), 1.0 = full curling breaking wave
 var wave_build: float = 1.0
 var set_size_multiplier: float = 1.0
@@ -284,6 +301,7 @@ func get_point(z: float, s: float, t: float = -1.0) -> Vector3:
 	var sec := _section_vec(z, time_val)
 	var curl := _compute_curl(z, break_z, sec)
 	var h := _compute_height(z, break_z, sec)
+	_eval_t = time_val
 	return _eval_point_fast(z, s, curl, h, sec, _line_offset_x(z))
 
 
@@ -291,7 +309,36 @@ func _line_offset_x(z: float) -> float:
 	return (sin(z * 0.020 + _phase_c) * 2.2 + cos(z * 0.048 + _phase_a) * (1.2 * wave_complexity)) * wave_build
 
 
+## A point on the inside flats, d metres past the trough. Same swell as the shader's shoreward skirt,
+## so the board rides exactly on the drawn water.
+func _flats_point(z: float, d: float, line_offset_x: float) -> Vector3:
+	var x := line_offset_x + face_width + d
+	var t_out := pow(clampf(d / 115.0, 0.0, 1.0), 1.0 / 1.55)
+	var swell := (
+		sin(x * 0.14 - _eval_t * 1.45 + z * 0.025) * 0.24
+		+ cos(x * 0.06 - _eval_t * 0.95 - z * 0.018) * 0.16
+	) * smoothstep(0.0, 0.12, t_out)
+	return Vector3(x, maxf(-0.25, swell), z)
+
+
+## 0 = clear of the whitewash, 1+ = it has you. Builds as the rider falls behind the curl (rel_z < 0),
+## but only where the broken wave still has power: the lower face, the trough and the near flats.
+## (Higher up the face, behind the curl, the lip itself crushes you: WHITEWATER_CRUSH.)
+func get_whitewash_intensity(z: float, s: float, t: float = -1.0) -> float:
+	var time_val := elapsed_time if t < 0.0 else t
+	var rel_z := z - get_break_z(time_val)
+	if rel_z >= 0.0:
+		return 0.0
+	var behind := -rel_z / maxf(0.5, whitewash_catch_m)
+	var d := maxf(0.0, -s) * flats_unit_m
+	var reach_f := 1.0 - smoothstep(whitewash_reach_m * 0.6, whitewash_reach_m, d)
+	var face_f := 1.0 - smoothstep(0.45, 0.70, s)
+	return behind * reach_f * face_f * smoothstep(0.25, 0.85, wave_build)
+
+
 func _eval_point_fast(z: float, s: float, curl: float, h: float, sec: Vector4, line_offset_x: float) -> Vector3:
+	if s < 0.0:
+		return _flats_point(z, -s * flats_unit_m, line_offset_x)
 	var clamped_s := clampf(s, 0.0, 1.0)
 	var x := 0.0
 	var y := 0.0
@@ -327,6 +374,7 @@ func sample(z: float, s: float, t: float = -1.0) -> Dictionary:
 	var curl := _compute_curl(z, break_z, sec)
 	var h := _compute_height(z, break_z, sec)
 	var line_x := _line_offset_x(z)
+	_eval_t = time_val
 
 	var p := _eval_point_fast(z, s, curl, h, sec, line_x)
 	var p_s: Vector3
@@ -430,4 +478,7 @@ func get_shader_uniforms() -> Dictionary:
 		"u_backwash_amp": backwash_amplitude,
 		"u_wind_strength": wind_strength,
 		"u_phases": Vector4(_phase_a, _phase_b, _phase_c, _phase_d),
+		"u_ww_len": whitewash_length_m,
+		"u_ww_height": whitewash_height * set_size_multiplier,
+		"u_ww_reach": whitewash_reach_m,
 	}

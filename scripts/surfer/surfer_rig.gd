@@ -638,19 +638,148 @@ func _cache_skeleton_bones() -> void:
 			_bone_rforearm = i
 
 
-func _apply_outfit_to_custom_model(root: Node, body_color: Color, accent_color: Color) -> void:
-	if root is MeshInstance3D:
-		var mi := root as MeshInstance3D
-		var lname := mi.name.to_lower()
-		if "crown" in lname:
-			return
-		var mat := StandardMaterial3D.new()
-		mat.albedo_color = accent_color if ("joint" in lname) else body_color
-		mat.roughness = 0.42 if ("joint" in lname) else 0.56
-		mat.metallic = 0.08 if ("joint" in lname) else 0.02
-		mi.material_override = mat
-	for child in root.get_children():
-		_apply_outfit_to_custom_model(child, body_color, accent_color)
+## The rider is a sun-bleached blond surfer dude under every outfit: tan skin and shaggy blond hair,
+## with the outfit deciding the clothes (boardshorts = shirtless, wetsuit = short spring suit,
+## jersey = contest top). Colours are baked into the mesh as vertex colours by region of the T-pose
+## (works the same on the Vulkan and web renderers, no textures needed).
+const SKIN_TAN := Color(0.80, 0.56, 0.38)
+const HAIR_BLOND := Color(0.96, 0.80, 0.42)
+const HAIR_BLOND_LIGHT := Color(1.0, 0.90, 0.60)
+const OUTFIT_CLOTHES: Dictionary = {
+	OutfitType.DAWN_PATROL_WETSUIT: {"torso": Color(0.07, 0.08, 0.10), "sleeve": Color(0.07, 0.08, 0.10), "shorts": Color(0.07, 0.08, 0.10), "band": Color(0.10, 0.72, 0.74)},
+	OutfitType.TROPICAL_BOARDSHORTS: {"torso": null, "sleeve": null, "shorts": Color(0.10, 0.55, 0.80), "band": Color(0.98, 0.48, 0.20)},
+	OutfitType.PRO_CONTEST_JERSEY: {"torso": Color(0.96, 0.78, 0.16), "sleeve": null, "shorts": Color(0.12, 0.15, 0.22), "band": Color(0.96, 0.78, 0.16)},
+}
+
+var _orig_surface_arrays: Dictionary = {}
+var _hair_root: Node3D
+
+
+func _region_color(v: Vector3, clothes: Dictionary) -> Color:
+	var ax := absf(v.x)
+	# Hair: crown of the head, and the back/sides above the ears (face stays skin).
+	if v.y > 1.745 or (v.y > 1.625 and v.z < -0.005) or (v.y > 1.69 and ax > 0.075):
+		return HAIR_BLOND_LIGHT if (v.y > 1.79 and v.x > 0.0) else HAIR_BLOND
+	var torso = clothes["torso"]
+	var sleeve = clothes["sleeve"]
+	# Torso (chest, belly, back), up to the collar.
+	if v.y >= 1.075 and v.y <= 1.50 and ax <= 0.17:
+		return torso if torso != null else SKIN_TAN
+	# Short sleeves on the upper arm (T-pose arms point along x).
+	if v.y > 1.30 and ax > 0.17 and ax <= 0.31:
+		return sleeve if sleeve != null else SKIN_TAN
+	# Waistband, then shorts down to just above the knee.
+	if v.y >= 1.035 and v.y < 1.075 and ax <= 0.20:
+		return clothes["band"]
+	if v.y >= 0.585 and v.y < 1.035 and ax <= 0.26:
+		return clothes["shorts"]
+	return SKIN_TAN
+
+
+func _apply_outfit_to_custom_model(root: Node, _body_color: Color, _accent_color: Color) -> void:
+	var clothes: Dictionary = OUTFIT_CLOTHES.get(outfit_type, OUTFIT_CLOTHES[OutfitType.TROPICAL_BOARDSHORTS])
+	for node in root.find_children("*", "MeshInstance3D", true, false):
+		var mi := node as MeshInstance3D
+		if "crown" in mi.name.to_lower() or mi.mesh == null or mi.skin == null:
+			continue
+		_bake_outfit_colors(mi, clothes)
+	_ensure_hair(root)
+
+
+func _bake_outfit_colors(mi: MeshInstance3D, clothes: Dictionary) -> void:
+	var key := mi.get_instance_id()
+	if not _orig_surface_arrays.has(key):
+		var src := mi.mesh
+		var surfaces: Array = []
+		for si in range(src.get_surface_count()):
+			surfaces.append([src.surface_get_arrays(si), src.surface_get_primitive_type(si) if src is ArrayMesh else Mesh.PRIMITIVE_TRIANGLES])
+		_orig_surface_arrays[key] = surfaces
+	var new_mesh := ArrayMesh.new()
+	for entry in _orig_surface_arrays[key]:
+		var arrays: Array = (entry[0] as Array).duplicate()
+		var verts: PackedVector3Array = arrays[Mesh.ARRAY_VERTEX]
+		var cols := PackedColorArray()
+		cols.resize(verts.size())
+		for i in range(verts.size()):
+			cols[i] = _region_color(verts[i], clothes)
+		arrays[Mesh.ARRAY_COLOR] = cols
+		new_mesh.add_surface_from_arrays(int(entry[1]), arrays)
+	mi.mesh = new_mesh
+	var mat := StandardMaterial3D.new()
+	mat.vertex_color_use_as_albedo = true
+	mat.vertex_color_is_srgb = true
+	mat.roughness = 0.58
+	mat.metallic = 0.0
+	mat.rim_enabled = true
+	mat.rim = 0.18
+	mi.material_override = mat
+
+
+## Shaggy sun-bleached hair: a few soft primitive clumps riding on the head bone.
+func _ensure_hair(root: Node) -> void:
+	if _hair_root != null and is_instance_valid(_hair_root):
+		return
+	var skel := _find_node_of_type(root, "Skeleton3D") as Skeleton3D
+	if skel == null:
+		return
+	var head := skel.find_bone("mixamorig_Head")
+	if head == -1:
+		for i in range(skel.get_bone_count()):
+			if skel.get_bone_name(i).to_lower().ends_with("head"):
+				head = i
+				break
+	if head == -1:
+		return
+	var attach := BoneAttachment3D.new()
+	attach.name = "HairAttachment"
+	attach.bone_name = skel.get_bone_name(head)
+	skel.add_child(attach)
+	_hair_root = Node3D.new()
+	_hair_root.name = "BlondHair"
+	attach.add_child(_hair_root)
+	# Author clumps in T-pose mesh space (metres), then express them relative to the head bone.
+	var head_rest_inv := skel.get_bone_global_rest(head).affine_inverse()
+	var hair_mat := StandardMaterial3D.new()
+	hair_mat.albedo_color = HAIR_BLOND
+	hair_mat.roughness = 0.62
+	hair_mat.rim_enabled = true
+	hair_mat.rim = 0.35
+	var light_mat := hair_mat.duplicate() as StandardMaterial3D
+	light_mat.albedo_color = HAIR_BLOND_LIGHT
+	# [centre, half-size, rotation degrees, light?] — a flattened mop on top, a swept fringe, then a ring
+	# of long locks hanging over the ears and the back of the neck for the shaggy beach-blond look.
+	var clumps: Array = [
+		[Vector3(0.0, 1.795, -0.006), Vector3(0.108, 0.040, 0.112), Vector3(-6, 0, 0), false],
+		[Vector3(0.030, 1.776, 0.082), Vector3(0.092, 0.026, 0.046), Vector3(22, 0, -16), true],
+		[Vector3(-0.050, 1.812, 0.028), Vector3(0.050, 0.024, 0.062), Vector3(-14, 24, 14), true],
+	]
+	var hc := Vector3(0.0, 1.712, -0.004)
+	var lock_count := 13
+	for i in range(lock_count):
+		# Fan from one temple, round the back, to the other temple (front of the face stays clear).
+		var t := float(i) / float(lock_count - 1)
+		var ang := lerpf(deg_to_rad(-118.0), deg_to_rad(118.0), t)   # 0 = straight back
+		var dir := Vector3(sin(ang), 0.0, -cos(ang))
+		var r := 0.098
+		var y := 1.735 - 0.028 * cos(ang * 0.5)
+		var centre := hc + dir * r + Vector3(0.0, y - hc.y, 0.0)
+		var yaw := rad_to_deg(atan2(dir.x, dir.z))
+		var length := 0.070 + 0.020 * cos(ang * 0.5)      # longer at the back
+		clumps.append([centre, Vector3(0.030, length, 0.022), Vector3(-18, yaw, 0), i % 3 == 1])
+	var sphere := SphereMesh.new()
+	sphere.radius = 1.0
+	sphere.height = 2.0
+	sphere.radial_segments = 10
+	sphere.rings = 6
+	for c in clumps:
+		var mi := MeshInstance3D.new()
+		mi.mesh = sphere
+		mi.material_override = light_mat if bool(c[3]) else hair_mat
+		mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+		var rot: Vector3 = c[2]
+		var b := Basis.from_euler(Vector3(deg_to_rad(rot.x), deg_to_rad(rot.y), deg_to_rad(rot.z))) * Basis.from_scale(c[1])
+		mi.transform = head_rest_inv * Transform3D(b, c[0])
+		_hair_root.add_child(mi)
 
 
 func _setup_custom_animations(clip_paths: Dictionary) -> void:

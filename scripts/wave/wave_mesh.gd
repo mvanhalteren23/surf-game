@@ -18,6 +18,9 @@ extends MeshInstance3D
 @export var face_s_segments: int = 40
 @export var skirt_z_segments: int = 44
 @export var skirt_x_segments: int = 22
+## Whitewash foam pile behind the curl (region 3).
+@export var whitewash_z_segments: int = 48
+@export var whitewash_v_segments: int = 16
 @export var length_behind: float = 88.0
 @export var length_ahead: float = 126.0
 
@@ -81,6 +84,9 @@ func _sync_shader_uniforms() -> void:
 	_shader_mat.set_shader_parameter(&"u_chop_amp", wave_surface.chop_amplitude)
 	_shader_mat.set_shader_parameter(&"u_backwash_amp", wave_surface.backwash_amplitude)
 	_shader_mat.set_shader_parameter(&"u_wind_strength", wave_surface.wind_strength)
+	_shader_mat.set_shader_parameter(&"u_ww_len", wave_surface.whitewash_length_m)
+	_shader_mat.set_shader_parameter(&"u_ww_height", wave_surface.whitewash_height * wave_surface.set_size_multiplier)
+	_shader_mat.set_shader_parameter(&"u_ww_reach", wave_surface.whitewash_reach_m)
 	_shader_mat.set_shader_parameter(&"u_phases", Vector4(
 		wave_surface._phase_a,
 		wave_surface._phase_b,
@@ -113,6 +119,8 @@ func _build_static_ocean_mesh() -> ArrayMesh:
 	_append_grid(verts, normals, uvs, uv2s, indices, skirt_z_segments, skirt_x_segments, 1.0)
 	# Grid 2: Wave backslope & offshore rolling swells (region = 2.0)
 	_append_grid(verts, normals, uvs, uv2s, indices, skirt_z_segments, skirt_x_segments, 2.0)
+	# Grid 3: Whitewash rolling behind the curl (region = 3.0)
+	_append_grid(verts, normals, uvs, uv2s, indices, whitewash_z_segments, whitewash_v_segments, 3.0)
 
 	var arrays := []
 	arrays.resize(Mesh.ARRAY_MAX)
