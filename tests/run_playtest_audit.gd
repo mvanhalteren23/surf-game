@@ -130,20 +130,22 @@ func _run_all_audits() -> void:
 
 		for _i in range(420):
 			if surfer.state == SurferController.State.CARVE and not entered_barrel:
+				# Set up for the tube: stall (lean back), hold mid-face, trim straight.
 				touch.is_stalling = true
-				touch.steer_input = Vector2(-0.2, 0.0)
+				touch.steer_input = Vector2(0.0, clampf((0.45 - surfer.wave_s) * 3.0, -1.0, 1.0))
 			elif surfer.state == SurferController.State.BARREL:
 				entered_barrel = true
 				barrel_ticks += 1
 				max_spit_charge = maxf(max_spit_charge, surfer.tube_spit_charge)
 				# Hold line around s=0.40; once spit charged >= 0.78, lean forward to blast out!
-				var target_y := clampf((0.40 - surfer.wave_s) * 4.0, -1.0, 1.0)
+				# Balance the needle with the stick; manage depth with the right-thumb lean.
+				var target_y := clampf(-surfer.tube_balance * 1.6 - surfer.tube_balance_vel * 0.5, -1.0, 1.0)
+				touch.is_stalling = false
+				touch.steer_input = Vector2(0.0, target_y)
 				if surfer.tube_spit_charge >= 0.78:
-					touch.is_stalling = false
-					touch.steer_input = Vector2(1.0, target_y)
+					touch.lean_input = 1.0
 				else:
-					touch.is_stalling = (surfer.speed_z > wave.peel_speed * 0.85)
-					touch.steer_input = Vector2(0.2, target_y)
+					touch.lean_input = clampf((3.5 - (surfer.wave_z - wave.get_break_z())) * 0.45, -0.5, 1.0)
 				var s_now := wave.sample(surfer.wave_z, surfer.wave_s)
 				var head_y := surfer.global_position.y + surfer.barrel_head_height * lerpf(1.0, 0.74, surfer._com_crouch)
 				min_roof_clearance = minf(min_roof_clearance, float(s_now["barrel_roof_y"]) - head_y)
@@ -160,6 +162,8 @@ func _run_all_audits() -> void:
 		print("  Spot=%-13s | entered=%-5s | barrel_t=%.2fs | max_spit=%.0f%% | exited=%-5s | wipeout=%-14s | min_head_clr=%.2fm | cam_roof_clips=%d" % [
 			spot_id, str(entered_barrel), float(barrel_ticks) * DT, max_spit_charge * 100.0, str(exited_clean), wipe_box[0], min_roof_clearance, cam_roof_clips
 		])
+		if not entered_barrel or wipe_box[0] != "":
+			print("  [FAIL] %s: a set-up rider (stalled, mid-face, trimming straight) should get barrelled and come out clean" % spot_id)
 
 	# ---------------------------------------------------------
 	# TEST 3: Pumping, Swipe-Up Launch Double-Fire Bug Check, Airs

@@ -67,6 +67,21 @@ enum BoardType { SHORTBOARD, TWIN_FISH, BIG_WAVE_GUN }
 @export var popup_sweet_from: float = 0.42
 @export var popup_sweet_to: float = 0.86
 
+@export_group("Tube Entry")
+## Getting barrelled is earned: you only get in within a few metres of the curl, and only when set up.
+## Minimum curl at the rider's spot to enter (1.0 ~ 6-8 m from the curl; the zone used to start ~15 m out).
+@export var tube_entry_curl: float = 1.0
+## Positioning: mid-face band.
+@export var tube_entry_s_min: float = 0.30
+@export var tube_entry_s_max: float = 0.60
+## Timing: you must have slowed to let the curl reach you (speed vs the peel speed), or be stalling.
+@export var tube_entry_speed_ratio: float = 1.06
+## Balance: board trimming down the line and settled, not mid-turn.
+@export var tube_entry_max_heading: float = 0.60
+@export var tube_entry_max_turn_rate: float = 2.0
+## Caught high under the falling lip without the set-up takes you out.
+@export var tube_caught_inside_curl: float = 1.07
+
 @export_group("Inside Flats & Whitewash")
 ## On the flat water past the trough the board bleeds speed: base drag plus more the further inshore.
 @export var flats_drag: float = 1.3
@@ -331,6 +346,7 @@ func _physics_process(delta: float) -> void:
 	if touch_controls != null:
 		touch_controls.lean_mode = state == State.CARVE or state == State.BARREL
 	_update_time_scale(delta)
+	_tube_feedback_cooldown = maxf(0.0, _tube_feedback_cooldown - delta)
 	_time_since_last_pump += delta
 	_time_since_stroke += delta
 	if _claim_timer > 0.0:
@@ -1070,7 +1086,9 @@ func _step_carve(delta: float) -> void:
 	else:
 		if lean > 0.0:
 			speed_z += lean * lean_accel * clampf(steepness + 0.3, 0.3, 1.2) * delta
-		var pocket_push := pocket_energy * 2.2 * special_drive
+		# Drive comes from the power zone ahead of the curl, not from hugging the curl itself.
+		var power_zone: float = sample.get("power_zone", 0.0)
+		var pocket_push := (power_zone * 2.4 + pocket_energy * 0.45) * special_drive
 		var trim_target := base_speed_z + _board_speed_bonus + _com_pos.x * lean_speed_gain + pocket_push - rail_edge_drag * 0.18
 		# Preserve pump-earned speed above trim_target with gentle hydrodynamic glide decay
 		var decay_rate := 0.22 if speed_z > trim_target else 0.60
@@ -1137,7 +1155,12 @@ func _step_carve(delta: float) -> void:
 		else:
 			_enter_wipeout("BLOWN_OVER_LIP")
 		return
-	elif sample["is_barrel_zone"]:
+	elif sample["is_barrel_zone"] and float(sample["curl_amount"]) >= tube_entry_curl and not _tube_entry_ready(stall_amt):
+		_tube_entry_feedback(stall_amt)
+		if float(sample["curl_amount"]) >= tube_caught_inside_curl and wave_s >= tube_entry_s_max:
+			_enter_wipeout("CAUGHT_INSIDE")
+			return
+	elif sample["is_barrel_zone"] and float(sample["curl_amount"]) >= tube_entry_curl:
 		barrel_balance = 0.0
 		_barrel_stall_timer = 0.0
 		tube_spit_charge = 0.0
@@ -1148,14 +1171,17 @@ func _step_carve(delta: float) -> void:
 			_slab_bonus_cooldown = 3.5
 			var slab_res := trick_system.register_maneuver("SLAB_TUBE_ENTRY", 1.0)
 			_emit_trick_feedback(slab_res)
+		var entry_err := clampf((wave_s - 0.45) * 2.2 + carve_heading * 0.55 + carve_turn_rate_now * 0.08, -0.55, 0.55)
 		_set_state(State.BARREL)
+		# A sloppy entry starts you off balance.
+		tube_balance = entry_err
 		prompt_updated.emit("IN THE TUBE — LEFT THUMB KEEPS THE BALANCE NEEDLE CENTRED", Color(0.45, 0.96, 0.94))
 	elif whitewash_now > 0.35:
 		prompt_updated.emit("WHITEWASH ON YOUR TAIL — LEAN FORWARD & GET AHEAD OF IT!", Color(1.0, 0.62, 0.34))
 	elif on_flats:
 		prompt_updated.emit("INSIDE FLATS — SPEED BLEEDING OFF. TURN BACK TO THE WAVE OR RIDE IT IN", Color(0.80, 0.92, 1.0))
 	elif _tube_forming(sample, rel_z):
-		prompt_updated.emit("TUBE FORMING — LEAN BACK ON THE RIGHT THUMB TO STALL INTO THE BARREL", Color(0.45, 0.96, 0.94))
+		prompt_updated.emit("TUBE FORMING — STALL, HOLD MID-FACE, TRIM STRAIGHT TO PULL IN", Color(0.45, 0.96, 0.94))
 	elif on_flat_shoulder:
 		prompt_updated.emit("FAR OUT ON SHOULDER — PULL BACK TO CUT BACK INTO THE POCKET", Color(1.0, 0.78, 0.36))
 	elif rail_catch_risk > 0.35:
@@ -1306,6 +1332,14 @@ func _step_barrel(delta: float) -> void:
 		prompt_updated.emit("SPIT BOOST PRIMED — LEAN FORWARD TO BLAST OUT!", Color(0.42, 1.0, 0.92))
 
 	if not sample["is_barrel_zone"]:
+		# Only out the front counts. Pinned off-balance on the way out = bucked; let the curl swallow
+		# you from behind = clamped.
+		if absf(tube_balance) >= 0.9:
+			_enter_wipeout("LOST_BALANCE")
+			return
+		if float(sample["curl_amount"]) >= 1.16:
+			_enter_wipeout("CLAMPED_SHUT")
+			return
 		var is_spit := tube_spit_charge >= 0.70
 		var trick_id := "TUBE_SPIT_BOOST" if is_spit else "CLEAN_TUBE_EXIT"
 		var power := clampf(trick_system.w_barrel_time / 2.0, 0.65, 1.55) * (1.25 if is_spit else 1.0)
@@ -1538,7 +1572,7 @@ func _finalize_wave_score(wiped_out: bool, finish_tag: String = "") -> void:
 
 func _update_flow_and_judging(sample: Dictionary, delta: float, in_barrel: bool) -> void:
 	var prev_combo := trick_system.combo_score
-	var triggered := trick_system.update_flow(float(sample["curl_amount"]), wave_s, delta, in_barrel)
+	var triggered := trick_system.update_flow(float(sample["curl_amount"]), wave_s, delta, in_barrel, float(sample.get("power_zone", -1.0)))
 	if triggered:
 		special_state_changed.emit(trick_system.special_meter, true)
 		_vibrate(45)
@@ -1928,9 +1962,37 @@ func _finish_turn() -> void:
 	vfx.emit_burst(18)
 
 
+## The three things a tube entry needs: positioning (mid-face), timing (slowed so the curl reaches you)
+## and balance (trimming straight, board settled).
+func _tube_entry_ready(stall_amt: float) -> bool:
+	return _tube_entry_problem(stall_amt) == ""
+
+
+func _tube_entry_problem(stall_amt: float) -> String:
+	if wave_s < tube_entry_s_min:
+		return "TOO LOW — CLIMB TO MID-FACE FOR THE TUBE"
+	if wave_s > tube_entry_s_max:
+		return "TOO HIGH — DROP TO MID-FACE OR THE LIP WILL TAKE YOU"
+	if speed_z > wave_surface.peel_speed * tube_entry_speed_ratio and stall_amt < 0.35:
+		return "TOO FAST — LEAN BACK TO STALL AND LET IT CATCH YOU"
+	if absf(carve_heading) > tube_entry_max_heading or absf(carve_turn_rate_now) > tube_entry_max_turn_rate:
+		return "SQUARE UP — TRIM STRAIGHT DOWN THE LINE TO PULL IN"
+	return ""
+
+
+var _tube_feedback_cooldown: float = 0.0
+
+
+func _tube_entry_feedback(stall_amt: float) -> void:
+	if _tube_feedback_cooldown > 0.0:
+		return
+	_tube_feedback_cooldown = 0.8
+	prompt_updated.emit(_tube_entry_problem(stall_amt), Color(1.0, 0.78, 0.36))
+
+
 func _tube_forming(sample: Dictionary, rel_z: float) -> bool:
 	var curl: float = sample["curl_amount"]
-	return rel_z > -1.0 and rel_z < 14.0 and curl >= 0.52 and curl < 0.95 and wave_s >= 0.24 and wave_s <= 0.66 and wave_surface.wave_build >= 0.85
+	return rel_z > -1.0 and rel_z < 18.0 and curl >= 0.80 and curl < tube_entry_curl and wave_s >= 0.24 and wave_s <= 0.66 and wave_surface.wave_build >= 0.85
 
 
 func _set_state(new_state: State) -> void:

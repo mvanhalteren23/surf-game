@@ -241,9 +241,13 @@ func extend_combo_link(bonus_sec: float = 1.8) -> void:
 	flow_multiplier = minf(3.0, flow_multiplier + 0.04)
 
 
-func update_flow(curl: float, wave_s: float, delta: float, in_barrel: bool) -> bool:
+func update_flow(curl: float, wave_s: float, delta: float, in_barrel: bool, power_zone: float = -1.0) -> bool:
 	w_ride_time += delta
-	is_critical_pocket = (curl >= 0.55 and curl <= 1.18 and wave_s >= 0.26 and wave_s <= 0.78)
+	if power_zone >= 0.0:
+		# The power pocket is the optimal riding area ahead of the curl (see WaveSurface.get_power_zone).
+		is_critical_pocket = power_zone >= 0.40 and wave_s >= 0.26 and wave_s <= 0.78
+	else:
+		is_critical_pocket = (curl >= 0.55 and curl <= 1.18 and wave_s >= 0.26 and wave_s <= 0.78)
 	var triggered_special := false
 
 	if in_barrel or is_critical_pocket:
