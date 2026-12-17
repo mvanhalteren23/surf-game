@@ -58,9 +58,9 @@ enum BoardType { SHORTBOARD, TWIN_FISH, BIG_WAVE_GUN }
 ## Seconds in the tube until the balance is at full difficulty (it keeps getting harder after).
 @export var tube_balance_ramp_sec: float = 3.0
 ## How hard the left thumb pushes the balance needle back (per second squared at full stick).
-@export var tube_balance_control: float = 5.2
+@export var tube_balance_control: float = 6.0
 ## How long the needle can sit pinned at the edge before you get bucked off.
-@export var tube_balance_fail_sec: float = 0.22
+@export var tube_balance_fail_sec: float = 0.32
 
 @export_group("Pop-up")
 ## Fraction of the drop-in when standing up is optimal (STAND UP flashes in this window).
@@ -480,7 +480,28 @@ func trigger_stand_up() -> void:
 	if state == State.DROP_IN:
 		_execute_popup()
 	elif state == State.PADDLE:
-		prompt_updated.emit("TOO EARLY — KEEP PADDLING, STAND UP WHEN IT FLASHES", Color(1.0, 0.80, 0.40))
+		_stand_up_from_paddle()
+
+
+## STAND UP works at any time. With a wave rolling in under you it forces the take-off now (an early,
+## slower entry than waiting for the flash). With nothing under you, you hop up on flat water and lose
+## your paddle speed.
+func _stand_up_from_paddle() -> void:
+	var rel_z := wave_z - wave_surface.get_break_z()
+	if rel_z >= 1.8 and rel_z <= 24.0 and _duck_dive_timer <= 0.0:
+		var takeoff := wave_surface.get_takeoff_zone_info(wave_z, wave_s)
+		trick_system.takeoff_commitment = float(takeoff["commitment"]) * clampf(paddle_speed_ratio, 0.4, 1.0)
+		drop_progress = 0.0
+		drop_balance = 0.0
+		duck_dive_alert = false
+		wave_s = clampf(wave_s, 0.30, 0.70)
+		_set_state(State.DROP_IN)
+		_execute_popup()
+	else:
+		speed_z = maxf(3.4, speed_z * 0.45)
+		paddle_stamina = maxf(0.0, paddle_stamina - 0.08)
+		_vibrate(18)
+		prompt_updated.emit("NO WAVE UNDER YOU YET — BACK DOWN AND PADDLE", Color(1.0, 0.80, 0.40))
 
 
 ## The pop-up sweet spot during the drop: STAND UP flashes while this is true.
@@ -1191,7 +1212,9 @@ func _step_barrel(delta: float) -> void:
 	var pocket_closeness := clampf((curl - 0.66) / 0.50, 0.0, 1.0)
 
 	var fore_aft := minf(lean, -stall_amt * 0.8) if stall_amt > 0.0 else lean
-	_update_com_spring(Vector2(fore_aft, steer.y * 0.5), 0.92, delta)
+	# Balance input: stick right (= up the wall toward the lip in the behind-the-rider view) or up.
+	var bal_in := clampf(steer.x + steer.y, -1.0, 1.0)
+	_update_com_spring(Vector2(fore_aft, bal_in * 0.5), 0.92, delta)
 
 	# Tube balance: the barrel keeps shoving the board up toward the lip or down into the foam ball.
 	# It is an unstable balance that gets steadily harder the longer you stay in; the left thumb
@@ -1201,9 +1224,9 @@ func _step_barrel(delta: float) -> void:
 	tube_balance_difficulty = clampf(tube_time / maxf(0.5, tube_balance_ramp_sec), 0.0, 1.6)
 	var diff := tube_balance_difficulty
 	var stab := _board_barrel_stability
-	var instab := (1.8 + 2.6 * minf(diff, 1.0) + maxf(0.0, diff - 1.0) * 2.4) / stab
+	var instab := (1.35 + 2.1 * minf(diff, 1.0) + maxf(0.0, diff - 1.0) * 2.0) / stab
 	var tt := wave_surface.elapsed_time
-	var turb_amp := (0.70 + 1.50 * diff + pocket_closeness * 0.35 + stall_amt * 0.40) / stab
+	var turb_amp := (0.55 + 1.15 * diff + pocket_closeness * 0.30 + stall_amt * 0.35) / stab
 	var turb := (
 		sin(tt * 0.8 + _tube_phase.y * 1.7) * 0.55
 		+ sin(tt * 2.1 + _tube_phase.x) * 0.62
@@ -1215,7 +1238,7 @@ func _step_barrel(delta: float) -> void:
 	var suction_hold := updraft_speed * 0.024
 	tube_balance_vel += (
 		instab * tube_balance + turb + (foam_pull + suction_hold) * 2.0
-		+ steer.y * tube_balance_control - tube_balance_vel * 1.6
+		+ bal_in * tube_balance_control - tube_balance_vel * 1.6
 	) * delta
 	tube_balance = clampf(tube_balance + tube_balance_vel * delta, -1.25, 1.25)
 	if absf(tube_balance) >= 1.25 and signf(tube_balance_vel) == signf(tube_balance):

@@ -27,6 +27,7 @@ func _process(_delta: float) -> bool:
 	_test_carving_and_tube_cam()
 	_test_lean_tube_balance_and_menu()
 	_test_flats_whitewash_popup_skin()
+	_test_standup_anytime_and_balance_bar()
 	if _failures.is_empty():
 		print("=== ALL TESTS PASSED ===")
 		quit(0)
@@ -95,7 +96,7 @@ func _test_scene_buttons_and_stroke() -> void:
 	surfer._enter_paddle(surfer.initial_paddle_lead_z)
 	surfer._physics_process(1.0 / 60.0)
 	hud._update_action_buttons()
-	_assert(hud._paddle_btn.visible and hud._stand_up_btn.visible and hud._stand_up_btn.dimmed and not hud._stand_up_btn.flash, "PADDLE and (dimmed) STAND UP both show from the start of the paddle-in")
+	_assert(hud._paddle_btn.visible and hud._stand_up_btn.visible and not hud._stand_up_btn.dimmed and not hud._stand_up_btn.flash, "PADDLE and STAND UP both show from the start of the paddle-in")
 
 	var p0 := surfer.paddle_anim_phase
 	surfer.paddle_stroke()
@@ -545,3 +546,66 @@ func _test_flats_whitewash_popup_skin() -> void:
 
 func _col_close(a: Color, b: Color) -> bool:
 	return absf(a.r - b.r) < 0.02 and absf(a.g - b.g) < 0.02 and absf(a.b - b.b) < 0.02
+
+
+func _test_standup_anytime_and_balance_bar() -> void:
+	var packed := load("res://scenes/main_greybox.tscn") as PackedScene
+	var inst := packed.instantiate()
+	root.add_child(inst)
+	var loop := inst as GameLoop
+	var wave := inst.get_node("WaveSurface") as WaveSurface
+	var surfer := inst.get_node("SurferController") as SurferController
+	var cam := inst.get_node("SurfCamera") as SurfCamera
+	var touch := inst.get_node("TouchLayer/TouchControls") as TouchControls
+	var hud := inst.get_node("TunerHUD") as TunerHUD
+	surfer.screen_relative_steering = false
+	touch.lean_input = 0.0
+	touch.steer_input = Vector2.ZERO
+
+	# STAND UP is live (not dimmed) while paddling.
+	surfer._enter_paddle(surfer.initial_paddle_lead_z)
+	hud._update_action_buttons()
+	_assert(hud._stand_up_btn.visible and not hud._stand_up_btn.dimmed, "STAND UP is pressable from the start of the paddle-in")
+
+	# Far from the wave: pressing it costs paddle speed but doesn't break anything.
+	surfer.wave_z = wave.get_break_z() + 45.0
+	surfer.speed_z = 6.0
+	surfer.trigger_stand_up()
+	_assert(surfer.state == SurferController.State.PADDLE and surfer.speed_z < 6.0, "Standing up with no wave under you: still paddling, lost speed (%.1f m/s)" % surfer.speed_z)
+
+	# Wave rolling in under you: pressing early forces the take-off.
+	surfer._enter_paddle(surfer.initial_paddle_lead_z)
+	surfer.wave_z = wave.get_break_z() + 18.0
+	surfer.wave_s = 0.4
+	surfer.speed_z = wave.peel_speed * 0.6
+	surfer.trigger_stand_up()
+	_assert(surfer.state == SurferController.State.CARVE and surfer.trick_system.w_stood_up, "Pressing STAND UP early with a wave coming catches it right away (%s)" % SurferController.State.keys()[surfer.state])
+	for _i in range(60):
+		_tick_all(wave, surfer, cam)
+	_assert(surfer.state == SurferController.State.CARVE, "Early take-off is rideable for at least a second (%s)" % SurferController.State.keys()[surfer.state])
+
+	# Tube: big horizontal balance bar, and left/right on the stick balances.
+	_setup_open_face(loop, wave, surfer)
+	var ok := _stall_into_barrel(wave, surfer, cam, touch)
+	_assert(ok, "Stalled into the barrel for the balance bar test")
+	if ok:
+		touch.lean_input = -0.2
+		var survived := 0
+		for _i in range(150):
+			if surfer.state != SurferController.State.BARREL:
+				break
+			# Balance with LEFT/RIGHT only this time.
+			touch.steer_input = Vector2(clampf(-surfer.tube_balance * 1.6 - surfer.tube_balance_vel * 0.5, -1.0, 1.0), 0.0)
+			_tick_all(wave, surfer, cam)
+			survived += 1
+		_assert(survived >= 100, "Left/right on the stick balances in the tube (%.1fs)" % (survived / 60.0))
+		if surfer.state == SurferController.State.BARREL:
+			hud._update_action_buttons()
+			var m := hud._balance_meter
+			var vs := m.get_viewport_rect().size
+			var r := m.get_global_rect()
+			_assert(m.visible and r.size.x >= 4.0 * 190.0 * 0.9 and r.size.x > r.size.y * 4.0, "Balance bar is big and horizontal (%.0f x %.0f px)" % [r.size.x, r.size.y])
+			_assert(r.end.y > vs.y * 0.6 and absf(r.get_center().x - vs.x * 0.5) < 2.0, "Balance bar sits centred along the bottom of the screen")
+	touch.lean_input = 0.0
+	touch.steer_input = Vector2.ZERO
+	inst.queue_free()
