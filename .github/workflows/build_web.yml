@@ -1,16 +1,47 @@
 name: Build Dawn Patrol Web (HTML5)
 
+# On every push to main: run all headless test suites, export the web build, and (if the
+# VERCEL_TOKEN secret is set) deploy it to production at dawn-patrol-web.vercel.app.
+# Pull requests run the tests only, so a broken change can't be merged without anyone noticing.
+
 on:
   push:
     branches: [ main, master ]
+  pull_request:
   workflow_dispatch:
 
 permissions:
   contents: read
 
+concurrency:
+  group: web-${{ github.ref }}
+  cancel-in-progress: true
+
 jobs:
+  tests:
+    name: Headless test suites
+    runs-on: ubuntu-latest
+    container:
+      image: barichello/godot-ci:4.7.2
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Run all suites
+        run: bash tests/run_all.sh
+
+      - name: Upload test logs
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: test-logs
+          path: build/test-logs/
+          retention-days: 7
+
   build-web:
     name: Export WebGL2 HTML5 Bundle
+    needs: tests
+    if: github.event_name != 'pull_request'
     runs-on: ubuntu-latest
     container:
       image: barichello/godot-ci:4.7.2
@@ -45,3 +76,74 @@ jobs:
           name: DawnPatrol-web
           path: build/web/
           retention-days: 14
+
+  deploy-web:
+    name: Deploy to Vercel (production)
+    needs: build-web
+    if: github.event_name == 'push' && (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/master')
+    runs-on: ubuntu-latest
+    env:
+      VERCEL_TOKEN: ${{ secrets.VERCEL_TOKEN }}
+      # Existing project: dawn-patrol-web. Override with repo variables to move it to another team.
+      VERCEL_ORG_ID: ${{ vars.VERCEL_ORG_ID || 'team_9yX78h0zAjO523xW4S3EVEAc' }}
+      VERCEL_PROJECT_ID: ${{ vars.VERCEL_PROJECT_ID || 'prj_WXHVz6uZsToydi0xpsF6HdMrMWcW' }}
+    steps:
+      - name: Check for deploy token
+        id: gate
+        run: |
+          if [ -z "$VERCEL_TOKEN" ]; then
+            echo "::notice::VERCEL_TOKEN secret not set; skipping auto-deploy. The web build is still available as an artifact."
+            echo "go=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "go=true" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Download web bundle
+        if: steps.gate.outputs.go == 'true'
+        uses: actions/download-artifact@v4
+        with:
+          name: DawnPatrol-web
+          path: site/public
+
+      - name: Content-hash the game data and write Vercel config
+        if: steps.gate.outputs.go == 'true'
+        working-directory: site
+        run: |
+          set -e
+          SHA=$(sha1sum public/index.pck | cut -c1-8)
+          SIZE=$(stat -c %s public/index.pck)
+          mv public/index.pck "public/index.$SHA.pck"
+          # Point the loader at the hashed file so browsers can cache it forever but never serve a stale one.
+          python3 - "$SHA" "$SIZE" <<'PY'
+          import re, sys
+          sha, size = sys.argv[1], sys.argv[2]
+          p = "public/index.html"
+          h = open(p).read()
+          old = '"fileSizes":{"index.pck":' + size
+          assert old in h, "unexpected GODOT_CONFIG layout"
+          h = h.replace(old, '"mainPack":"index.%s.pck","fileSizes":{"index.%s.pck":%s' % (sha, sha, size))
+          open(p, "w").write(h)
+          PY
+          cat > vercel.json <<EOF
+          {
+            "buildCommand": "echo static",
+            "outputDirectory": "public",
+            "installCommand": "echo none",
+            "framework": null,
+            "headers": [
+              { "source": "/", "headers": [{ "key": "Cache-Control", "value": "no-store" }] },
+              { "source": "/index.html", "headers": [{ "key": "Cache-Control", "value": "no-store" }] },
+              { "source": "/index.$SHA.pck", "headers": [{ "key": "Cache-Control", "value": "public, max-age=31536000, immutable" }] }
+            ]
+          }
+          EOF
+          ls -l public
+
+      - name: Deploy
+        if: steps.gate.outputs.go == 'true'
+        working-directory: site
+        run: |
+          set -e
+          URL=$(npx --yes vercel@39 deploy --prod --yes --token "$VERCEL_TOKEN")
+          echo "Deployed: $URL"
+          echo "### Live: https://dawn-patrol-web.vercel.app (deployment $URL)" >> "$GITHUB_STEP_SUMMARY"
