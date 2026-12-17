@@ -11,4 +11,5 @@
   - Tight air landings (`<= 22 deg` clean, `22-38 deg` sketchy, `> 38 deg` or trough `s < 0.22` = wipeout).
   - Rail bogging on low-speed over-carves and pearling (`PEARLED_NOSEDIVE`) on un-angled steep drops.
   - `1x-8x` Critical Pocket Flow Multiplier with diminishing returns on repeated tricks.
-- **Controls**: Left screen half = floating thumbstick (WASD fallback); Right screen half = hold to stall (Space fallback) and directional swipes for tricks (J/L/I/K fallback).
+- **Controls**: Left screen half = floating thumbstick that points the board (WASD fallback; fixed wave axes inside the tube so controls never flip). Right screen half = the rider's weight: vertical slide up = lean forward (speed), down = lean back (slow/stall) (R/F fallback, Space = stall); quick flicks launch airs and swipes in the air are tricks (J/L/I/K fallback).
+- **Agent Workflow**: Product goals live in `docs/DESIGN.md`; the improvement loop (setup, picking backlog issues, tests via `tests/run_all.sh`, screenshots via `tools/capture/shots.gd`, PR rules) is in `docs/AGENT_PLAYBOOK.md`. Agents open PRs; only Matt merges.
