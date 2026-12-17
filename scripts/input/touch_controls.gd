@@ -21,7 +21,13 @@ signal right_tapped
 ## Faint idle thumbstick on the left so players see where to steer.
 @export var show_steer_hint: bool = true
 ## Right-thumb lean: vertical travel (px) for full forward / back weight while riding.
-@export var lean_radius: float = 78.0
+@export var lean_radius: float = 96.0
+## Where the right-thumb zone starts, as a fraction of screen width (it overlaps the centre a little
+## so a thumb landing just left of middle still grabs it).
+@export var right_zone_start: float = 0.46
+## Sticky stick: drag past full travel and the stick's centre follows your thumb, so reversing is
+## instant and the thumb can never slide "off" the control.
+@export var sticky_lean: bool = true
 @export var lean_deadzone_ratio: float = 0.08
 ## While riding, a right-side swipe only counts as a trick/launch flick if it is this quick.
 @export var lean_flick_max_sec: float = 0.16
@@ -65,18 +71,23 @@ func _ready() -> void:
 	add_to_group("touch_controls")
 
 
-func _unhandled_input(event: InputEvent) -> void:
-	var half_w := get_viewport_rect().size.x * 0.5
+## Read touches before the GUI so the corner buttons near the right thumb can't swallow them.
+## A touch that STARTS on a visible button or panel is left to that button.
+func _input(event: InputEvent) -> void:
+	var right_x := get_viewport_rect().size.x * right_zone_start
+	if event is InputEventScreenTouch and (event as InputEventScreenTouch).pressed:
+		if _touch_starts_on_gui((event as InputEventScreenTouch).position):
+			return
 
 	if event is InputEventScreenTouch:
 		var touch := event as InputEventScreenTouch
 		if touch.pressed:
-			if touch.position.x < half_w and _left_touch_id == -1:
+			if touch.position.x < right_x and _left_touch_id == -1:
 				_left_touch_id = touch.index
 				_left_origin = touch.position
 				_left_current = touch.position
 				queue_redraw()
-			elif touch.position.x >= half_w and _right_touch_id == -1:
+			elif touch.position.x >= right_x and _right_touch_id == -1:
 				_right_touch_id = touch.index
 				_right_origin = touch.position
 				_right_current = touch.position
@@ -129,14 +140,18 @@ func _unhandled_input(event: InputEvent) -> void:
 			queue_redraw()
 		elif drag.index == _right_touch_id:
 			_right_current = drag.position
-			if lean_mode and not _right_swiped:
+			if lean_mode:
+				if sticky_lean:
+					var dy := _right_origin.y - _right_current.y
+					if absf(dy) > lean_radius:
+						_right_origin.y = _right_current.y + signf(dy) * lean_radius
+				# Lean keeps tracking for the whole touch, even after a flick fired a trick.
 				_update_lean_from_drag()
 			if not _right_swiped:
 				var swipe := drag.position - _right_origin
 				# While riding, slow drags are weight shifts; only a quick flick is a swipe.
 				var flick_ok := not lean_mode or _right_hold_time <= lean_flick_max_sec
 				if swipe.length() >= swipe_threshold and flick_ok:
-					lean_input = 0.0
 					_right_swiped = true
 					is_stalling = false
 					_swipe_trail_from = _right_origin
@@ -229,6 +244,18 @@ func _unhandled_key_input(event: InputEvent) -> void:
 				intro_skip_requested.emit()
 
 
+func _touch_starts_on_gui(pos: Vector2) -> bool:
+	for n in get_tree().root.find_children("*", "Control", true, false):
+		var c := n as Control
+		if c == self or not c.is_visible_in_tree() or c.mouse_filter != Control.MOUSE_FILTER_STOP:
+			continue
+		if not (c is BaseButton or c is ActionButton or c is Panel or c is PanelContainer):
+			continue
+		if c.get_global_rect().has_point(pos):
+			return true
+	return false
+
+
 func _update_lean_from_drag() -> void:
 	var dy := _right_origin.y - _right_current.y
 	var n := clampf(dy / maxf(1.0, lean_radius), -1.0, 1.0)
@@ -300,7 +327,7 @@ func _draw() -> void:
 ## Right-thumb weight gauge: up = lean forward (speed), down = lean back (stall).
 func _draw_lean_gauge() -> void:
 	var font := get_theme_default_font()
-	var active := _right_touch_id != -1 and not _right_swiped
+	var active := _right_touch_id != -1
 	var vs := get_viewport_rect().size
 	var c := _right_origin if active else Vector2(vs.x - maxf(150.0, vs.x * 0.13), vs.y - 250.0)
 	var a := 0.62 if active else 0.20

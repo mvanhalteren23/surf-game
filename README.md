@@ -28,7 +28,7 @@ Playable high-skill greybox built for **Mac + Pixel 10 Pro** (Android/Vulkan) wi
 
 ### Two-thumb riding
 - **Left thumb points the board.** Push where you want it to go on screen: down the line, up the face, or pull back toward the curl for a cutback. Full stick = sharp turn. The stick has a short 72 px throw and a response curve, so a light push already turns.
-- **Right thumb is your weight.** Slide up to lean forward for speed; slide down to lean back to slow down and stall (that's how you let the lip pitch over you for a tube). Holding still is neutral. A quick flick up at the lip still launches an air, and swipes in the air are tricks. Keyboard: **R** / **F** lean forward / back, **Space** stalls.
+- **Right thumb is your weight.** Touch anywhere on the right ~half of the screen (it starts a little left of centre) and slide up to lean forward for speed, down to lean back to slow down and stall. The stick is **sticky**: it follows your thumb if you slide past full travel, so reversing is instant, and once grabbed it never lets go until you lift — even if your thumb wanders over a button or the other half. Holding still is neutral. A quick flick up at the lip still launches an air, and swipes in the air are tricks. Keyboard: **R** / **F** lean forward / back, **Space** stalls.
 
 ### Carving, cutbacks & snaps
 - The board has a real heading. Full stick turns it fast (about 4.6 rad/s at speed); a light touch holds a gentle angle; letting go trims back down the line.
