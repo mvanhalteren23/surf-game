@@ -667,6 +667,11 @@ func _stall_amount() -> float:
 
 
 ## 0..1 how close the pinned needle is to bucking the rider off.
+## Where the rider's head is (same height the LIP_CLIP check uses), for camera visibility checks.
+func get_head_position() -> Vector3:
+	return global_position + global_basis.y * barrel_head_height * lerpf(1.0, 0.74, _com_crouch)
+
+
 func get_tube_balance_fail_ratio() -> float:
 	return clampf(_tube_balance_fail_timer / maxf(0.01, tube_balance_fail_sec), 0.0, 1.0)
 

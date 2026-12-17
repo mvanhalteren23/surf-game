@@ -15,6 +15,8 @@ extends Resource
 @export var peel_speed: float = 11.8
 @export var lip_throw_x: float = 4.2
 @export var lip_drop_y: float = 3.2
+## Lip throw the barrel-zone test uses (gameplay); see WaveSurface.barrel_zone_lip_throw_x.
+@export var barrel_zone_lip_throw_x: float = 4.2
 @export var open_shoulder_length: float = 34.0
 @export var closeout_length: float = 16.0
 @export var wave_complexity: float = 1.0
@@ -80,6 +82,7 @@ static func _make_dawn_reef() -> SurfSpotConfig:
 	s.peel_speed = 11.8
 	s.lip_throw_x = 4.2
 	s.lip_drop_y = 3.2
+	s.barrel_zone_lip_throw_x = 4.2
 	s.open_shoulder_length = 34.0
 	s.closeout_length = 16.0
 	s.wave_complexity = 1.0
@@ -115,8 +118,12 @@ static func _make_emerald_point() -> SurfSpotConfig:
 	s.base_height = 4.3
 	s.face_width = 9.2
 	s.peel_speed = 10.6
-	s.lip_throw_x = 3.2
+	# Was 3.2: Emerald's wide face puts the rider ~2.9 m out from the crest in the tube, so a 3.2 m lip
+	# didn't cover them and the curtain hid the rider from the tube cam (issue #4). The barrel zone
+	# still uses 3.2 (barrel_zone_lip_throw_x) so when you get barrelled here is unchanged.
+	s.lip_throw_x = 4.2
 	s.lip_drop_y = 2.5
+	s.barrel_zone_lip_throw_x = 3.2
 	s.open_shoulder_length = 40.0
 	s.closeout_length = 14.0
 	s.wave_complexity = 0.88
@@ -154,6 +161,7 @@ static func _make_sunset_slab() -> SurfSpotConfig:
 	s.peel_speed = 12.8
 	s.lip_throw_x = 5.2
 	s.lip_drop_y = 3.9
+	s.barrel_zone_lip_throw_x = 5.2
 	s.open_shoulder_length = 30.0
 	s.closeout_length = 18.0
 	s.wave_complexity = 1.15

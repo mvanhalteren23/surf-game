@@ -13,6 +13,17 @@ enum SectionType { OPEN_WALL, HOLLOW_SLAB, RACETRACK_PINCH, FAT_LULL, AIR_WEDGE 
 @export var peel_speed: float = 11.8
 @export var lip_throw_x: float = 4.2
 @export var lip_drop_y: float = 3.2
+## How far the falling lip swings back toward the face after it has been thrown out (1.0 = all the
+## way back, so it lands on the face; 0.0 = it falls straight down like a curtain). Below 1 the lip
+## lands out in front of the rider's line instead of on top of it, so the rider sits inside the tube.
+@export_range(0.0, 1.0) var lip_curl_back: float = 0.2
+## Lip throw (m) the barrel-zone test uses, measured on the original lip shape. Kept apart from the
+## drawn lip so reshaping the lip for looks never changes when you get barrelled (or desyncs ghosts).
+@export var barrel_zone_lip_throw_x: float = 4.2
+## How far the falling lip's hem is pulled down toward the face below it (0 = hangs where it falls,
+## 1 = tucked just under the face so the tube is sealed). Sealed looks best from inside the tube but
+## hides the pocket (and the wake) from the follow cam outside; 0.4 keeps both readable.
+@export_range(0.0, 1.0) var lip_hem_tuck: float = 0.4
 
 @export_group("Dynamic Ocean Complexity & Hazards")
 @export var open_shoulder_length: float = 34.0
@@ -40,6 +51,9 @@ enum SectionType { OPEN_WALL, HOLLOW_SLAB, RACETRACK_PINCH, FAT_LULL, AIR_WEDGE 
 @export var whitewash_reach_m: float = 16.0
 ## Height of the rolling foam pile right behind the curl (metres, scaled by the set size).
 @export var whitewash_height: float = 2.2
+
+## How far under the face the falling lip's hem tucks (m), so no gap shows between curtain and face.
+const LIP_TUCK_DEPTH := 0.25
 
 var elapsed_time: float = 0.0
 ## Time used by _eval_point_fast for the flats swell (set by sample()/get_point()).
@@ -87,6 +101,7 @@ func apply_spot(spot: SurfSpotConfig) -> void:
 	peel_speed = spot.peel_speed
 	lip_throw_x = spot.lip_throw_x
 	lip_drop_y = spot.lip_drop_y
+	barrel_zone_lip_throw_x = spot.barrel_zone_lip_throw_x
 	open_shoulder_length = spot.open_shoulder_length
 	closeout_length = spot.closeout_length
 	wave_complexity = spot.wave_complexity
@@ -356,11 +371,32 @@ func _eval_point_fast(z: float, s: float, curl: float, h: float, sec: Vector4, l
 		var throw_scale := clampf(curl + sec.x * 0.16, 0.0, 1.32)
 		var max_arc := lerpf(0.32, 0.92, clampf(throw_scale, 0.0, 1.15) / 1.15) * PI
 		var angle := v * max_arc
-		x = sin(angle) * lip_throw_x * throw_scale
+		var reach := sin(angle)
+		if angle > PI * 0.5:
+			reach = 1.0 - (1.0 - reach) * lip_curl_back
+		x = reach * lip_throw_x * throw_scale
 		y = h - (1.0 - cos(angle)) * lip_drop_y * (0.55 + 0.45 * throw_scale)
+		# A lip that doesn't swing back leaves its hem hanging over the face; past the apex, pull the hem
+		# down toward the face below it (lip_hem_tuck) so no wide gap shows from inside the tube.
+		var tuck := smoothstep(PI * 0.5, maxf(max_arc, PI * 0.5 + 0.01), angle) * lip_hem_tuck
+		if tuck > 0.0 and x < face_width:
+			var slab_hollow_l: float = sec.x * 0.36 - sec.z * 0.28
+			var steep_exp_l := clampf(lerpf(1.46, 2.38, clampf(curl, 0.0, 1.15) / 1.15) + slab_hollow_l, 1.24, 2.75)
+			var face_u := 1.0 - pow(maxf(x, 0.0) / face_width, 1.0 / 1.48)
+			var face_y := h * pow(face_u, steep_exp_l)
+			y = lerpf(y, minf(y, face_y - LIP_TUCK_DEPTH), tuck)
 		y = maxf(y, 0.14)
 
 	return Vector3(x + line_offset_x, y, z)
+
+
+## x (before the line offset) of the lip tip at s=0.94 on the original, fully curling-back lip shape
+## with barrel_zone_lip_throw_x. Only the barrel-zone test uses it.
+func _zone_lip_tip_x(curl: float, sec: Vector4) -> float:
+	var throw_scale := clampf(curl + sec.x * 0.16, 0.0, 1.32)
+	var max_arc := lerpf(0.32, 0.92, clampf(throw_scale, 0.0, 1.15) / 1.15) * PI
+	var v := (0.94 - 0.78) / 0.22  # same expression as the lip branch of _eval_point_fast at s=0.94
+	return sin(v * max_arc) * barrel_zone_lip_throw_x * throw_scale
 
 
 func sample(z: float, s: float, t: float = -1.0) -> Dictionary:
@@ -421,8 +457,7 @@ func sample(z: float, s: float, t: float = -1.0) -> Dictionary:
 	# Cheap checks first; only evaluate the lip tip when the rest of the barrel test passes.
 	var is_barrel_zone := wave_build >= 0.85 and curl >= 0.70 and curl <= 1.20 and s >= 0.22 and s <= 0.68
 	if is_barrel_zone:
-		var lip_tip := _eval_point_fast(z, 0.94, curl, h, sec, line_x)
-		is_barrel_zone = p.x <= maxf(lip_tip.x + 1.8, face_width * 0.52)
+		is_barrel_zone = p.x <= maxf(_zone_lip_tip_x(curl, sec) + line_x + 1.8, face_width * 0.52)
 
 	var sec_type := _section_type_of(sec)
 	return {
@@ -450,6 +485,39 @@ func sample(z: float, s: float, t: float = -1.0) -> Dictionary:
 	}
 
 
+## True if the straight line from a to b passes through the drawn wave sheet (face, lip or curtain).
+## Analytic, no collision shapes: each short piece of the line is tested in 2D against the wave's
+## cross-section (x, y) at that piece's z. Used to check the camera can actually see the rider.
+func segment_hits_surface(a: Vector3, b: Vector3, steps: int = 20, profile_res: int = 32, t: float = -1.0) -> bool:
+	return segment_surface_hit(a, b, steps, profile_res, t)["hit"]
+
+
+## Like segment_hits_surface, but also says where: "frac" (0 at a, 1 at b) and the sheet's "s".
+func segment_surface_hit(a: Vector3, b: Vector3, steps: int = 20, profile_res: int = 32, t: float = -1.0) -> Dictionary:
+	var time_val := elapsed_time if t < 0.0 else t
+	var break_z := get_break_z(time_val)
+	for k in steps:
+		var p0 := a.lerp(b, float(k) / float(steps))
+		var p1 := a.lerp(b, float(k + 1) / float(steps))
+		var zm := (p0.z + p1.z) * 0.5
+		var sec := _section_vec(zm, time_val)
+		var curl := _compute_curl(zm, break_z, sec)
+		var h := _compute_height(zm, break_z, sec)
+		var line_x := _line_offset_x(zm)
+		var r0 := Vector2(p0.x, p0.y)
+		var r1 := Vector2(p1.x, p1.y)
+		var q0 := _eval_point_fast(zm, 0.0, curl, h, sec, line_x)
+		for i in range(1, profile_res + 1):
+			var q1 := _eval_point_fast(zm, float(i) / float(profile_res), curl, h, sec, line_x)
+			var x = Geometry2D.segment_intersects_segment(r0, r1, Vector2(q0.x, q0.y), Vector2(q1.x, q1.y))
+			if x != null:
+				var along := (r1 - r0).length()
+				var f := 0.0 if along < 1e-6 else ((x as Vector2) - r0).length() / along
+				return {"hit": true, "frac": (float(k) + f) / float(steps), "s": (float(i) - 0.5) / float(profile_res)}
+			q0 = q1
+	return {"hit": false, "frac": 1.0, "s": -1.0}
+
+
 ## Wave time matching what is on screen. With physics interpolation the renderer shows the world
 ## part-way between two physics ticks, so the water shader must use the same in-between time or the
 ## board appears to slide over the water on 90/120 Hz phone displays.
@@ -470,6 +538,8 @@ func get_shader_uniforms() -> Dictionary:
 		"u_face_width": face_width,
 		"u_lip_throw_x": lip_throw_x,
 		"u_lip_drop_y": lip_drop_y,
+		"u_lip_curl_back": lip_curl_back,
+		"u_lip_hem_tuck": lip_hem_tuck,
 		"u_open_shoulder_len": open_shoulder_length,
 		"u_closeout_len": closeout_length,
 		"u_section_variation": section_variation,
