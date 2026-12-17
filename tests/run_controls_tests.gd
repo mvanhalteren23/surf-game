@@ -27,6 +27,7 @@ func _process(_delta: float) -> bool:
 	_test_carving_and_tube_cam()
 	_test_lean_tube_balance_and_menu()
 	_test_flats_whitewash_popup_skin()
+	_test_tube_cam_sees_rider()
 	if _failures.is_empty():
 		print("=== ALL TESTS PASSED ===")
 		quit(0)
@@ -545,3 +546,73 @@ func _test_flats_whitewash_popup_skin() -> void:
 
 func _col_close(a: Color, b: Color) -> bool:
 	return absf(a.r - b.r) < 0.02 and absf(a.g - b.g) < 0.02 and absf(a.b - b.b) < 0.02
+
+
+## Scripted tube ride at one break: stall in, then hold the balance needle with lean `hold_lean`.
+## Returns [tube-cam frames, frames the head is on screen and not hidden by the wave, what hid it].
+func _tube_visibility_run(loop: GameLoop, wave: WaveSurface, surfer: SurferController, cam: SurfCamera,
+		touch: TouchControls, spot_id: String, hold_lean: float) -> Array:
+	_setup_open_face(loop, wave, surfer, spot_id)
+	surfer.wave_s = 0.42
+	cam._initialized = false  # the rider was teleported: snap the camera instead of chasing from the last run
+	var frames := 0
+	var seen := 0
+	var hidden := {}
+	var vp := cam.get_viewport().get_visible_rect()
+	for _i in range(420):
+		if surfer.state == SurferController.State.CARVE:
+			touch.is_stalling = false
+			touch.lean_input = -1.0
+			touch.steer_input = Vector2.ZERO
+		elif surfer.state == SurferController.State.BARREL:
+			touch.lean_input = hold_lean
+			touch.steer_input = Vector2(0.0, clampf(-surfer.tube_balance * 1.6 - surfer.tube_balance_vel * 0.5, -1.0, 1.0))
+		else:
+			break
+		_tick_all(wave, surfer, cam)
+		# Judge the shot once the tube cam has taken over.
+		if surfer.state != SurferController.State.BARREL or cam.get_tube_cam_blend() < 0.9:
+			continue
+		frames += 1
+		var head := surfer.get_head_position()
+		var on_screen := not cam.is_position_behind(head) and vp.has_point(cam.unproject_position(head))
+		var hit := wave.segment_surface_hit(cam.global_position, head)
+		if on_screen and not hit["hit"]:
+			seen += 1
+		var key := "off screen" if not on_screen else ("wave s=%.2f" % snappedf(hit["s"], 0.05) if hit["hit"] else "")
+		if key != "":
+			hidden[key] = int(hidden.get(key, 0)) + 1
+	touch.lean_input = 0.0
+	touch.steer_input = Vector2.ZERO
+	return [frames, seen, hidden]
+
+
+## Issue #4: in the barrel the rider must stay in view. For a scripted tube ride at every break, the
+## line from the tube cam to the rider's head must not pass through the wave (face, lip or curtain)
+## and the head must project inside a landscape viewport, for at least 95% of tube-cam frames.
+func _test_tube_cam_sees_rider() -> void:
+	var packed := load("res://scenes/main_greybox.tscn") as PackedScene
+	var inst := packed.instantiate()
+	root.add_child(inst)
+	var loop := inst as GameLoop
+	var wave := inst.get_node("WaveSurface") as WaveSurface
+	var surfer := inst.get_node("SurferController") as SurferController
+	var cam := inst.get_node("SurfCamera") as SurfCamera
+	var touch := inst.get_node("TouchLayer/TouchControls") as TouchControls
+	surfer.screen_relative_steering = false
+	var old_size := root.size
+	root.size = Vector2i(1280, 720)  # judge "on screen" in a landscape phone frame, like the screenshots
+	for spot_id in ["DAWN_REEF", "EMERALD_POINT", "SUNSET_SLAB"]:
+		var frames := 0
+		var seen := 0
+		for hold_lean in [-0.2, -0.6, 0.3]:
+			var r := _tube_visibility_run(loop, wave, surfer, cam, touch, spot_id, hold_lean)
+			frames += int(r[0])
+			seen += int(r[1])
+			if not (r[2] as Dictionary).is_empty():
+				print("[INFO] %s lean %.1f: rider hidden %s" % [spot_id, hold_lean, r[2]])
+		var ratio := float(seen) / maxf(1.0, float(frames))
+		_assert(frames > 120, "%s: scripted rider gets a real tube ride (%d tube-cam frames)" % [spot_id, frames])
+		_assert(ratio >= 0.95, "%s: tube cam sees the rider's head %.1f%% of tube frames (need 95%%)" % [spot_id, ratio * 100.0])
+	root.size = old_size
+	inst.queue_free()

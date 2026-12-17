@@ -77,6 +77,8 @@ func _sync_shader_uniforms() -> void:
 	_shader_mat.set_shader_parameter(&"u_face_width", wave_surface.face_width)
 	_shader_mat.set_shader_parameter(&"u_lip_throw_x", wave_surface.lip_throw_x)
 	_shader_mat.set_shader_parameter(&"u_lip_drop_y", wave_surface.lip_drop_y)
+	_shader_mat.set_shader_parameter(&"u_lip_curl_back", wave_surface.lip_curl_back)
+	_shader_mat.set_shader_parameter(&"u_lip_hem_tuck", wave_surface.lip_hem_tuck)
 	_shader_mat.set_shader_parameter(&"u_open_shoulder_len", wave_surface.open_shoulder_length)
 	_shader_mat.set_shader_parameter(&"u_closeout_len", wave_surface.closeout_length)
 	_shader_mat.set_shader_parameter(&"u_section_variation", wave_surface.section_variation)

@@ -18,6 +18,7 @@ A mobile-first surf game that feels like *surfing*, not like a menu of tricks. S
 - 3 breaks (Dawn Reef, Emerald Point, Sunset Slab). Analytic wave (`WaveSurface.sample`), with paddle-in, drop-in, carve, barrel, air and wipeout.
 - Two-thumb controls. Carving with a real board heading; scored cutbacks, snaps and bottom turns.
 - Tube: locked behind-the-rider camera and a balance needle that gets harder the longer you stay.
+- The falling lip lands in front of the rider's line (not on top of them), so the tube cam sees the rider in the barrel at every break; a test checks this.
 - Tricks with a 1x–8x flow multiplier. Ghosts, Daily Wave (server seed), crews, leaderboard (Supabase).
 - Missions, XP, levels, personal bests; start menu, pause, results.
 - Inside flats between the wave and the beach (rideable, speed bleeds off, clean finish); whitewash behind the curl that catches riders who fall behind.

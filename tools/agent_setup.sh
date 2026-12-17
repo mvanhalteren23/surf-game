@@ -13,7 +13,9 @@ if ! command -v godot >/dev/null 2>&1; then
   ln -sf "$DEST/Godot_v${GODOT_VERSION}_linux.x86_64" /usr/local/bin/godot 2>/dev/null \
     || { mkdir -p "$HOME/.local/bin"; ln -sf "$DEST/Godot_v${GODOT_VERSION}_linux.x86_64" "$HOME/.local/bin/godot"; echo "Add ~/.local/bin to PATH"; }
 fi
-if ! command -v xvfb-run >/dev/null 2>&1; then
+# Without Mesa's software Vulkan driver (lavapipe) "--rendering-driver vulkan" silently falls back to
+# OpenGL, so the "vulkan" screenshots would really be Compatibility-renderer shots.
+if ! command -v xvfb-run >/dev/null 2>&1 || ! ls /usr/share/vulkan/icd.d/lvp_icd*.json >/dev/null 2>&1; then
   (sudo -n true 2>/dev/null && SUDO=sudo) || SUDO=""
   $SUDO apt-get update -qq
   DEBIAN_FRONTEND=noninteractive $SUDO apt-get install -y -qq xvfb mesa-vulkan-drivers libgl1 >/dev/null

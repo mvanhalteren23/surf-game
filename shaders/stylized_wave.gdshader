@@ -26,6 +26,10 @@ uniform float u_base_height = 5.4;
 uniform float u_face_width = 8.4;
 uniform float u_lip_throw_x = 4.2;
 uniform float u_lip_drop_y = 3.2;
+// Matches WaveSurface.lip_curl_back: how far the falling lip swings back toward the face after its apex.
+uniform float u_lip_curl_back = 0.2;
+// Matches WaveSurface.lip_hem_tuck: how far the lip's hem is pulled down toward the face below it.
+uniform float u_lip_hem_tuck = 0.4;
 uniform float u_open_shoulder_len = 34.0;
 uniform float u_closeout_len = 16.0;
 uniform float u_section_variation = 0.14;
@@ -138,8 +142,21 @@ vec3 eval_face_point(float z, float param_v, vec4 sec, float curl, float h, floa
 		float throw_scale = clamp(curl + sec.x * 0.16, 0.0, 1.32);
 		float max_arc = mix(0.32, 0.92, clamp(throw_scale, 0.0, 1.15) / 1.15) * 3.14159265;
 		float angle = v * max_arc;
-		x = sin(angle) * u_lip_throw_x * throw_scale;
+		float reach = sin(angle);
+		if (angle > 1.57079633) {
+			reach = 1.0 - (1.0 - reach) * u_lip_curl_back;
+		}
+		x = reach * u_lip_throw_x * throw_scale;
 		y = h - (1.0 - cos(angle)) * u_lip_drop_y * (0.55 + 0.45 * throw_scale);
+		// Mirrors WaveSurface: past the apex the hem is pulled down toward the face below it.
+		float tuck = smoothstep(1.57079633, max(max_arc, 1.58079633), angle) * u_lip_hem_tuck;
+		if (tuck > 0.0 && x < u_face_width) {
+			float slab_hollow_l = sec.x * 0.36 - sec.z * 0.28;
+			float steep_exp_l = clamp(mix(1.46, 2.38, clamp(curl, 0.0, 1.15) / 1.15) + slab_hollow_l, 1.24, 2.75);
+			float face_u = 1.0 - pow(max(x, 0.0) / u_face_width, 1.0 / 1.48);
+			float face_y = h * pow(max(0.0001, face_u), steep_exp_l);
+			y = mix(y, min(y, face_y - 0.25), tuck);
+		}
 		y = max(y, 0.14);
 	}
 	return vec3(x + line_offset_x, y, z);
