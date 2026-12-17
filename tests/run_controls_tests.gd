@@ -26,6 +26,7 @@ func _process(_delta: float) -> bool:
 	_test_wave_sampler()
 	_test_carving_and_tube_cam()
 	_test_lean_tube_balance_and_menu()
+	_test_flats_whitewash_popup_skin()
 	if _failures.is_empty():
 		print("=== ALL TESTS PASSED ===")
 		quit(0)
@@ -94,7 +95,7 @@ func _test_scene_buttons_and_stroke() -> void:
 	surfer._enter_paddle(surfer.initial_paddle_lead_z)
 	surfer._physics_process(1.0 / 60.0)
 	hud._update_action_buttons()
-	_assert(hud._paddle_btn.visible and not hud._stand_up_btn.visible, "PADDLE button shows while paddling")
+	_assert(hud._paddle_btn.visible and hud._stand_up_btn.visible and hud._stand_up_btn.dimmed and not hud._stand_up_btn.flash, "PADDLE and (dimmed) STAND UP both show from the start of the paddle-in")
 
 	var p0 := surfer.paddle_anim_phase
 	surfer.paddle_stroke()
@@ -432,3 +433,115 @@ func _test_lean_tube_balance_and_menu() -> void:
 	_assert(not loop.in_start_menu and not loop.start_menu.visible and not paused, "PADDLE OUT closes the menu and resumes")
 	_assert(loop.current_spot.spot_id == "EMERALD_POINT", "Picked break is loaded (%s)" % loop.current_spot.spot_id)
 	inst.queue_free()
+
+
+func _test_flats_whitewash_popup_skin() -> void:
+	var packed := load("res://scenes/main_greybox.tscn") as PackedScene
+	var inst := packed.instantiate()
+	root.add_child(inst)
+	var loop := inst as GameLoop
+	var wave := inst.get_node("WaveSurface") as WaveSurface
+	var surfer := inst.get_node("SurferController") as SurferController
+	var cam := inst.get_node("SurfCamera") as SurfCamera
+	var touch := inst.get_node("TouchLayer/TouchControls") as TouchControls
+	var hud := inst.get_node("TunerHUD") as TunerHUD
+	surfer.screen_relative_steering = false
+	touch.lean_input = 0.0
+
+	# --- Flats geometry: continuous with the trough, flat-ish, normal up -------------------
+	var z0 := wave.get_break_z() + 15.0
+	var trough := wave.sample(z0, 0.0)["position"] as Vector3
+	var just_in := wave.sample(z0, -0.01)["position"] as Vector3
+	var flats := wave.sample(z0, -2.0)
+	_assert(trough.distance_to(just_in) < 0.3, "Flats join the trough without a step (%.2f m)" % trough.distance_to(just_in))
+	_assert((flats["position"] as Vector3).x > trough.x + 15.0 and absf((flats["position"] as Vector3).y) < 0.5, "s = -2 is ~20 m inshore on flat water")
+	_assert((flats["normal"] as Vector3).y > 0.9 and float(flats["steepness"]) < 0.1, "Flats are flat (normal up)")
+
+	# --- Ride down onto the flats: speed bleeds off, then a clean finish ------------------
+	_setup_open_face(loop, wave, surfer, "EMERALD_POINT")
+	surfer.wave_z = wave.get_break_z() + 24.0
+	surfer.wave_s = 0.05
+	var finished := [""]
+	var cb_fin := func(_score: float, _band: String, _j: Array, _tot: float) -> void: finished[0] = "scored"
+	surfer.wave_scored.connect(cb_fin)
+	var wiped := [""]
+	var cb_wipe := func(r: String) -> void: wiped[0] = r
+	surfer.wipeout_occurred.connect(cb_wipe)
+	var reached_flats := false
+	var speed_on_entry := 0.0
+	var min_s := 1.0
+	var ticks := 0
+	for _i in range(900):
+		ticks += 1
+		# Angle in toward the beach but keep running down the line (stay ahead of the whitewash).
+		touch.steer_input = Vector2(1.0, -0.55)
+		_tick_all(wave, surfer, cam)
+		if surfer.on_flats and not reached_flats:
+			reached_flats = true
+			speed_on_entry = surfer.speed_z
+		min_s = minf(min_s, surfer.wave_s)
+		if surfer.state != SurferController.State.CARVE:
+			break
+	touch.steer_input = Vector2.ZERO
+	_assert(reached_flats, "Rider can carve off the bottom onto the inside flats (min s %.2f)" % min_s)
+	_assert(finished[0] == "scored" and wiped[0] == "" and surfer.state == SurferController.State.PADDLE,
+		"Flats ride ends cleanly: wave scored, no wipeout, back to paddling (%s, wipe '%s', %.1fs)" % [SurferController.State.keys()[surfer.state], wiped[0], ticks / 60.0])
+	_assert(speed_on_entry > surfer.flats_finish_speed + 2.0, "Entered the flats with speed (%.1f m/s) and it bled off" % speed_on_entry)
+	surfer.wave_scored.disconnect(cb_fin)
+
+	# --- Whitewash: fall behind the curl and it gets you --------------------------------
+	_assert(wave.get_whitewash_intensity(wave.get_break_z() + 3.0, 0.2) == 0.0, "No whitewash ahead of the curl")
+	_assert(wave.get_whitewash_intensity(wave.get_break_z() - 3.0, 0.2) > 0.3, "Whitewash builds behind the curl")
+	_assert(wave.get_whitewash_intensity(wave.get_break_z() - 3.0, -3.0) < 0.05, "Whitewash has no power far across the flats")
+	_setup_open_face(loop, wave, surfer)
+	surfer.wave_z = wave.get_break_z() + 1.0
+	surfer.wave_s = 0.10
+	surfer.speed_z = wave.peel_speed * 0.55
+	wiped[0] = ""
+	var max_ww := 0.0
+	for _i in range(400):
+		touch.lean_input = -1.0
+		touch.steer_input = Vector2.ZERO
+		_tick_all(wave, surfer, cam)
+		max_ww = maxf(max_ww, surfer.whitewash_now)
+		if surfer.state != SurferController.State.CARVE:
+			break
+	touch.lean_input = 0.0
+	_assert(wiped[0] == "WHITEWASHED", "Stalling behind the curl gets you WHITEWASHED (got '%s', max %.2f)" % [wiped[0], max_ww])
+	surfer.wipeout_occurred.disconnect(cb_wipe)
+
+	# --- STAND UP flashes only in the optimal window ------------------------------------
+	surfer._enter_paddle(surfer.initial_paddle_lead_z)
+	surfer._set_state(SurferController.State.DROP_IN)
+	surfer.drop_progress = 0.2
+	hud._update_action_buttons()
+	var early_flash := hud._stand_up_btn.flash
+	surfer.drop_progress = (surfer.popup_sweet_from + surfer.popup_sweet_to) * 0.5
+	hud._update_action_buttons()
+	_assert(not early_flash and hud._stand_up_btn.flash and hud._stand_up_btn.visible and not hud._stand_up_btn.dimmed,
+		"STAND UP flashes in the optimal pop-up window, not before")
+
+	# --- Skin: blond hair + tan skin + outfit clothes -------------------------------------
+	var hair := surfer.find_children("BlondHair", "Node3D", true, false)
+	_assert(hair.size() == 1 and hair[0].get_child_count() >= 10, "Rider has shaggy blond hair")
+	var body: MeshInstance3D = null
+	for n in surfer.find_children("Beta_Surface", "MeshInstance3D", true, false):
+		body = n
+	if body != null:
+		var cols: PackedColorArray = body.mesh.surface_get_arrays(0)[Mesh.ARRAY_COLOR]
+		var verts: PackedVector3Array = body.mesh.surface_get_arrays(0)[Mesh.ARRAY_VERTEX]
+		var hair_c := 0
+		var skin_c := 0
+		for i in range(verts.size()):
+			if _col_close(cols[i], SurferRig.HAIR_BLOND) or _col_close(cols[i], SurferRig.HAIR_BLOND_LIGHT):
+				hair_c += 1
+			elif _col_close(cols[i], SurferRig.SKIN_TAN):
+				skin_c += 1
+		_assert(hair_c > 200 and skin_c > verts.size() / 4, "Body mesh is painted: blond scalp (%d) and tan skin (%d)" % [hair_c, skin_c])
+	else:
+		_assert(false, "Found the rider body mesh")
+	inst.queue_free()
+
+
+func _col_close(a: Color, b: Color) -> bool:
+	return absf(a.r - b.r) < 0.02 and absf(a.g - b.g) < 0.02 and absf(a.b - b.b) < 0.02

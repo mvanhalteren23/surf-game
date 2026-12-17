@@ -34,13 +34,17 @@ uniform float u_chop_amp = 0.08;
 uniform float u_backwash_amp = 0.24;
 uniform float u_wind_strength = -0.22;
 uniform vec4 u_phases = vec4(0.0, 1.0, 2.0, 3.0);
+// Whitewash (region 3): rolling foam behind the curl, matches WaveSurface.get_whitewash_intensity reach.
+uniform float u_ww_len = 40.0;
+uniform float u_ww_height = 1.5;
+uniform float u_ww_reach = 16.0;
 
 uniform float flow_speed = 1.65;
 uniform float normal_strength = 0.34;
 uniform float sss_intensity = 0.88;
 uniform float hdr_glint_boost = 1.55;
 
-varying vec4 v_wave_data; // x=s, y=curl_norm, z=racetrack, w=region_type (0=face, 1=shore_skirt, 2=offshore_back)
+varying vec4 v_wave_data; // x=s, y=curl_norm, z=racetrack, w=region_type (0=face, 1=shore_skirt, 2=offshore_back, 3=whitewash)
 varying vec3 v_world_pos;
 varying float v_backwash;
 varying float v_rel_z;
@@ -115,31 +119,69 @@ float eval_chop(float z, float s) {
 	return (w1 * 0.65 + w2 * 0.35) * wind_chop;
 }
 
+vec3 eval_face_point(float z, float param_v, vec4 sec, float curl, float h, float line_offset_x) {
+	float cs = clamp(param_v, 0.0, 1.0);
+	float x = 0.0;
+	float y = 0.0;
+	if (cs <= 0.78) {
+		float u = cs / 0.78;
+		float slab_hollow = sec.x * 0.36 - sec.z * 0.28;
+		float steep_exp = clamp(mix(1.46, 2.38, clamp(curl, 0.0, 1.15) / 1.15) + slab_hollow, 1.24, 2.75);
+		x = u_face_width * pow(max(0.0001, 1.0 - u), 1.48);
+		y = h * pow(max(0.0001, u), steep_exp);
+		if (sec.w > 0.1 && u > 0.65) {
+			float wt = (u - 0.65) / 0.35;
+			y += sec.w * wt * wt * 0.65 * u_wave_build;
+		}
+	} else {
+		float v = (cs - 0.78) / 0.22;
+		float throw_scale = clamp(curl + sec.x * 0.16, 0.0, 1.32);
+		float max_arc = mix(0.32, 0.92, clamp(throw_scale, 0.0, 1.15) / 1.15) * 3.14159265;
+		float angle = v * max_arc;
+		x = sin(angle) * u_lip_throw_x * throw_scale;
+		y = h - (1.0 - cos(angle)) * u_lip_drop_y * (0.55 + 0.45 * throw_scale);
+		y = max(y, 0.14);
+	}
+	return vec3(x + line_offset_x, y, z);
+}
+
+float skirt_swell(float x, float z, float t_out) {
+	return (
+		sin(x * 0.14 - u_time * 1.45 + z * 0.025) * 0.24
+		+ cos(x * 0.06 - u_time * 0.95 - z * 0.018) * 0.16
+	) * smoothstep(0.0, 0.12, t_out);
+}
+
 vec3 eval_ocean_point_cached(float z, float param_v, float region, vec4 sec, float curl, float h, float line_offset_x) {
 	if (region < 0.5) {
-		float cs = clamp(param_v, 0.0, 1.0);
-		float x = 0.0;
-		float y = 0.0;
-		if (cs <= 0.78) {
-			float u = cs / 0.78;
-			float slab_hollow = sec.x * 0.36 - sec.z * 0.28;
-			float steep_exp = clamp(mix(1.46, 2.38, clamp(curl, 0.0, 1.15) / 1.15) + slab_hollow, 1.24, 2.75);
-			x = u_face_width * pow(max(0.0001, 1.0 - u), 1.48);
-			y = h * pow(max(0.0001, u), steep_exp);
-			if (sec.w > 0.1 && u > 0.65) {
-				float wt = (u - 0.65) / 0.35;
-				y += sec.w * wt * wt * 0.65 * u_wave_build;
-			}
+		return eval_face_point(z, param_v, sec, curl, h, line_offset_x);
+	} else if (region > 2.5) {
+		// Whitewash: a churning foam pile on the lower face, trough and near flats behind the curl.
+		float a = clamp(param_v, 0.0, 1.0);
+		float rel = z - u_break_z;
+		vec3 base;
+		vec3 lift_dir;
+		if (a < 0.15) {
+			base = eval_face_point(z, mix(0.14, 0.0, a / 0.15), sec, curl, h, line_offset_x);
+			lift_dir = normalize(vec3(0.75, 1.0, 0.0));
 		} else {
-			float v = (cs - 0.78) / 0.22;
-			float throw_scale = clamp(curl + sec.x * 0.16, 0.0, 1.32);
-			float max_arc = mix(0.32, 0.92, clamp(throw_scale, 0.0, 1.15) / 1.15) * 3.14159265;
-			float angle = v * max_arc;
-			x = sin(angle) * u_lip_throw_x * throw_scale;
-			y = h - (1.0 - cos(angle)) * u_lip_drop_y * (0.55 + 0.45 * throw_scale);
-			y = max(y, 0.14);
+			float d = (a - 0.15) / 0.85 * u_ww_reach;
+			float xw = line_offset_x + u_face_width + d;
+			float t_o = pow(clamp(d / 115.0, 0.0, 1.0), 1.0 / 1.55);
+			base = vec3(xw, max(-0.25, skirt_swell(xw, z, t_o)), z);
+			lift_dir = vec3(0.0, 1.0, 0.0);
 		}
-		return vec3(x + line_offset_x, y, z);
+		float behind = clamp(-rel / max(u_ww_len, 1.0), 0.0, 1.0);
+		float front = smoothstep(0.8, -1.6, rel);
+		float roll = mix(1.0, 0.45, behind);
+		// Tallest over the trough and first few metres of flats; thins out up the face and toward the beach.
+		float across = smoothstep(0.0, 0.25, a) * (1.0 - smoothstep(0.55, 1.0, a));
+		float churn = 0.70
+			+ 0.18 * sin(z * 0.85 + u_time * 3.1 + a * 7.0)
+			+ 0.12 * sin(z * 2.1 - u_time * 4.6 + a * 15.0)
+			+ 0.08 * sin(z * 4.3 + u_time * 6.2 - a * 23.0);
+		float hgt = u_ww_height * u_wave_build * front * roll * (0.20 + 0.80 * across) * churn;
+		return base + lift_dir * (0.07 + hgt);
 	} else if (region < 1.5) {
 		float t_out = clamp(param_v, 0.0, 1.0);
 		float x = line_offset_x + u_face_width + pow(t_out, 1.55) * 115.0;
@@ -168,7 +210,9 @@ void vertex() {
 
 	float total_len = u_length_behind + u_length_ahead;
 	float z = (u_center_z - u_length_behind) + z_frac * total_len;
-	if (region > 0.5) {
+	if (region > 2.5) {
+		z = (u_break_z - u_ww_len) + z_frac * (u_ww_len + 1.0);
+	} else if (region > 0.5) {
 		z = (u_center_z - u_length_behind * 1.7) + z_frac * (total_len * 1.85);
 	}
 
@@ -209,6 +253,12 @@ void vertex() {
 	float chop = (region < 0.5) ? eval_chop(z, param_v) * seam_fade : 0.0;
 
 	p += nrm * (chop + backwash);
+	// Behind the curl the wave has broken: churn the face into lumpy whitewater.
+	if (region < 0.5) {
+		float ww_face = smoothstep(0.5, -4.0, z - u_break_z) * u_wave_build;
+		float lump = sin(z * 1.3 + u_time * 3.4 + param_v * 9.0) * 0.6 + sin(z * 3.1 - u_time * 5.2 + param_v * 17.0) * 0.4;
+		p += nrm * ww_face * (0.18 + 0.22 * lump) * smoothstep(0.0, 0.2, param_v);
+	}
 
 	VERTEX = p;
 	NORMAL = nrm;
@@ -260,6 +310,19 @@ void fragment() {
 		float backwash_froth = smoothstep(0.20, 0.82, v_backwash) * (0.35 + 0.65 * lace) * 0.72;
 
 		foam_mask = clamp(lip_foam + curtain_streaks * 0.85 + face_lace + closeout_boil * 0.92 + backwash_froth, 0.0, 1.0);
+		// Broken wave behind the curl = whitewash: the whole face turns to churning foam.
+		float ww_face = smoothstep(0.5, -4.0, v_rel_z) * smoothstep(0.25, 0.85, u_wave_build);
+		foam_mask = mix(foam_mask, clamp(0.72 + 0.35 * lace + 0.18 * fbm, 0.0, 1.0), ww_face);
+	} else if (region > 2.5) {
+		// Whitewash foam: dense, lacy, a touch of blue-grey in the churn.
+		float edge = smoothstep(0.0, 0.10, s) * (1.0 - smoothstep(0.72, 1.0, s))
+			* smoothstep(-u_ww_len, -u_ww_len * 0.70, v_rel_z) * (1.0 - smoothstep(-0.4, 0.9, v_rel_z));
+		// Dissolve the sheet's edges into lacy foam instead of a hard straight cut.
+		if (edge * 1.25 + lace * 0.55 + fbm * 0.45 - 0.62 < 0.0) {
+			discard;
+		}
+		water_col = vec3(0.70, 0.86, 0.90);
+		foam_mask = clamp((0.80 + 0.30 * lace + 0.15 * fbm) * mix(0.70, 1.0, edge), 0.0, 1.0);
 	} else if (region < 1.5) {
 		float shallow_t = smoothstep(0.08, 0.78, s);
 		water_col = mix(deep_trough_color, vec3(0.04, 0.36, 0.44), shallow_t * 0.75);
@@ -291,5 +354,8 @@ void fragment() {
 
 	float glint = pow(clamp(fbm * (1.0 - foam_mask), 0.0, 1.0), 4.8) * (0.20 + fresnel * 1.1) * hdr_glint_boost;
 	EMISSION = sss_turquoise * (thin_wall * sss_intensity * 0.22) + golden_glint_color * glint;
+	// Whitewash stays bright white even facing away from a low dawn sun.
+	float ww_glow = (region > 2.5) ? 1.0 : ((region < 0.5) ? smoothstep(0.5, -4.0, v_rel_z) : 0.0);
+	EMISSION += foam_color * foam_mask * 0.42 * ww_glow;
 	BACKLIGHT = sss_turquoise * (thin_wall * sss_intensity * 0.72);
 }

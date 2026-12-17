@@ -215,13 +215,26 @@ func _update_action_buttons() -> void:
 			_balance_meter.set_state(surfer.tube_balance, surfer.tube_balance_difficulty, surfer.get_tube_balance_fail_ratio())
 
 	if _stand_up_btn != null and surfer != null:
-		var show_btn := surfer.state == SurferController.State.DROP_IN
-		_stand_up_btn.visible = show_btn
-		if show_btn:
-			var in_sweet := surfer.drop_progress >= 0.42 and surfer.drop_progress <= 0.86
+		var paddling_in := surfer.state == SurferController.State.PADDLE
+		var dropping := surfer.state == SurferController.State.DROP_IN
+		_stand_up_btn.visible = paddling_in or dropping
+		if dropping:
+			# Optimal pop-up window: the button flashes.
+			var in_sweet := surfer.is_optimal_stand_up_time()
+			_stand_up_btn.dimmed = false
 			_stand_up_btn.needle = surfer.drop_progress
 			_stand_up_btn.ready_glow = in_sweet
-			_stand_up_btn.hint = "NOW!" if in_sweet else ("WAIT..." if surfer.drop_progress < 0.42 else "LATE!")
+			_stand_up_btn.flash = in_sweet
+			_stand_up_btn.hint = "NOW!" if in_sweet else ("WAIT..." if surfer.drop_progress < surfer.popup_sweet_from else "LATE!")
+		elif paddling_in:
+			var wave_close := surfer.tail_lift_ratio > 0.05 or surfer.paddle_eta_sec < 2.0
+			_stand_up_btn.dimmed = true
+			_stand_up_btn.needle = -1.0
+			_stand_up_btn.ready_glow = false
+			_stand_up_btn.flash = false
+			_stand_up_btn.hint = "GET READY..." if wave_close else "WAIT FOR THE WAVE"
+		else:
+			_stand_up_btn.flash = false
 
 	if _paddle_btn != null and surfer != null:
 		var paddling := surfer.state == SurferController.State.PADDLE
@@ -509,7 +522,8 @@ func _build_ui() -> void:
 	)
 	root.add_child(_paddle_btn)
 
-	_stand_up_btn = _make_action_button(ActionButton.Kind.STAND_UP, "STAND UP", Color(0.42, 1.0, 0.66), 72.0, ins, 0.0)
+	# STAND UP sits left of PADDLE from the start of the paddle-in, so both are under the right thumb.
+	_stand_up_btn = _make_action_button(ActionButton.Kind.STAND_UP, "STAND UP", Color(0.42, 1.0, 0.66), 72.0, ins, 184.0)
 	_stand_up_btn.tapped.connect(func() -> void:
 		if surfer != null:
 			surfer.trigger_stand_up()
@@ -526,7 +540,10 @@ func _build_ui() -> void:
 	_balance_meter.offset_bottom = 50.0
 	root.add_child(_balance_meter)
 
-	_duck_btn = _make_action_button(ActionButton.Kind.DUCK_DIVE, "DUCK DIVE", Color(1.0, 0.76, 0.32), 44.0, ins, 176.0)
+	_duck_btn = _make_action_button(ActionButton.Kind.DUCK_DIVE, "DUCK DIVE", Color(1.0, 0.76, 0.32), 44.0, ins, 20.0)
+	# Above PADDLE (STAND UP now occupies the slot to its left).
+	_duck_btn.offset_bottom -= 200.0
+	_duck_btn.offset_top -= 200.0
 	_duck_btn.tapped.connect(func() -> void:
 		if surfer != null:
 			surfer.duck_dive()

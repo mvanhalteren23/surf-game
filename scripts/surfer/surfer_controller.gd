@@ -62,6 +62,20 @@ enum BoardType { SHORTBOARD, TWIN_FISH, BIG_WAVE_GUN }
 ## How long the needle can sit pinned at the edge before you get bucked off.
 @export var tube_balance_fail_sec: float = 0.22
 
+@export_group("Pop-up")
+## Fraction of the drop-in when standing up is optimal (STAND UP flashes in this window).
+@export var popup_sweet_from: float = 0.42
+@export var popup_sweet_to: float = 0.86
+
+@export_group("Inside Flats & Whitewash")
+## On the flat water past the trough the board bleeds speed: base drag plus more the further inshore.
+@export var flats_drag: float = 1.3
+@export var flats_drag_per_m: float = 0.07
+## Below this speed on the flats the ride is over (a clean finish, not a wipeout).
+@export var flats_finish_speed: float = 3.2
+## Whitewash on your tail: extra drag (m/s per second) at full intensity.
+@export var whitewash_drag: float = 3.6
+
 @export_group("Carving & Steering")
 ## Stick works in screen directions: up = down the line, right/left = up/down the face (as seen
 ## on screen), pull back = carve back toward the curl (cutback). Off = legacy axes (tests).
@@ -144,6 +158,10 @@ var tube_balance_difficulty: float = 0.0
 var tube_time: float = 0.0
 ## Right-thumb weight this tick (+ forward, - back). For HUD/rig.
 var lean_input_now: float = 0.0
+## 0..1+ how hard the whitewash is on the rider (>= 1 = wiped out). For HUD/tests.
+var whitewash_now: float = 0.0
+## True while riding the flat water between the wave and the beach.
+var on_flats: bool = false
 var _tube_phase: Vector3 = Vector3.ZERO
 var _tube_balance_fail_timer: float = 0.0
 var _tube_gnarly_announced: bool = false
@@ -461,6 +479,13 @@ func finalize_active_wave() -> void:
 func trigger_stand_up() -> void:
 	if state == State.DROP_IN:
 		_execute_popup()
+	elif state == State.PADDLE:
+		prompt_updated.emit("TOO EARLY — KEEP PADDLING, STAND UP WHEN IT FLASHES", Color(1.0, 0.80, 0.40))
+
+
+## The pop-up sweet spot during the drop: STAND UP flashes while this is true.
+func is_optimal_stand_up_time() -> bool:
+	return state == State.DROP_IN and drop_progress >= popup_sweet_from and drop_progress <= popup_sweet_to
 
 
 func trigger_special_action() -> void:
@@ -609,6 +634,8 @@ func _enter_paddle(lead_z: float) -> void:
 	planing_ratio = 0.0
 	lip_launch_ready = false
 	barrel_balance = 0.0
+	whitewash_now = 0.0
+	on_flats = false
 	_reset_tube_balance()
 	lean_input_now = 0.0
 	_pump_armed_zone = 0
@@ -642,6 +669,16 @@ func _stall_amount() -> float:
 ## 0..1 how close the pinned needle is to bucking the rider off.
 func get_tube_balance_fail_ratio() -> float:
 	return clampf(_tube_balance_fail_timer / maxf(0.01, tube_balance_fail_sec), 0.0, 1.0)
+
+
+## A clean finish: the rider glides to a stop on the inside flats. Scores the wave, no wipeout.
+func _finish_ride_on_flats() -> void:
+	on_flats = false
+	whitewash_now = 0.0
+	_vibrate(20)
+	_finalize_wave_score(false, "RODE_IT_IN")
+	prompt_updated.emit("RIDE COMPLETE — PADDLING BACK OUT FOR THE NEXT ONE", Color(0.55, 1.0, 0.72))
+	_enter_paddle(respawn_paddle_lead_z)
 
 
 func _reset_tube_balance() -> void:
@@ -783,7 +820,7 @@ func _step_paddle(delta: float) -> void:
 		_vibrate(32)
 		_set_state(State.DROP_IN)
 		var zone_tag := "CRITICAL PEAK" if takeoff_alignment == "SWEET_SPOT" else "SHOULDER ENTRY"
-		prompt_updated.emit("%s — SWIPE UP OR TAP STAND UP!" % zone_tag, Color(0.88, 0.98, 0.90))
+		prompt_updated.emit("%s — STAND UP WHEN THE BUTTON FLASHES!" % zone_tag, Color(0.88, 0.98, 0.90))
 	elif duck_dive_alert:
 		prompt_updated.emit("INCOMING CHOP — SWIPE DOWN TO DUCK DIVE", Color(1.0, 0.78, 0.32))
 	elif takeoff_alignment == "TOO_DEEP":
@@ -832,14 +869,14 @@ func _step_drop_in(delta: float) -> void:
 			_execute_popup()
 		return
 
-	if drop_progress >= 0.42 and drop_progress <= 0.86:
-		prompt_updated.emit("DROP IN — TAP RIGHT OR SWIPE UP TO POP UP!", Color(0.40, 0.98, 0.68))
+	if drop_progress >= popup_sweet_from and drop_progress <= popup_sweet_to:
+		prompt_updated.emit("STAND UP NOW!", Color(0.40, 0.98, 0.68))
 
 
 func _execute_popup() -> void:
 	trick_system.w_stood_up = true
 	var bal_err := absf(drop_balance)
-	var in_sweet := drop_progress >= 0.42 and drop_progress <= 0.86
+	var in_sweet := drop_progress >= popup_sweet_from and drop_progress <= popup_sweet_to
 
 	if in_sweet and bal_err < 0.46:
 		trick_system.w_commitment += 1.55 * trick_system.takeoff_commitment
@@ -872,6 +909,9 @@ func _execute_popup() -> void:
 func _step_carve(delta: float) -> void:
 	var lean := _lean_input()
 	var stall_amt := _stall_amount()
+	on_flats = wave_s < 0.0
+	# On the flats the board is allowed to slow right down (that's how the ride ends).
+	var speed_floor := flats_finish_speed * 0.8 if on_flats else min_speed_z
 	var stalling := stall_amt >= 0.5
 	lean_input_now = lean
 
@@ -930,7 +970,7 @@ func _step_carve(delta: float) -> void:
 	var over_carving := (fin_slip_deg >= cav_thresh * 1.18 and not is_fin_drifting and speed_z < bog_speed) or (absf(steer.y) > 0.82 and planing_ratio < 0.28)
 
 	if over_carving:
-		speed_z = maxf(min_speed_z, speed_z - 5.5 * delta)
+		speed_z = maxf(speed_floor, speed_z - 5.5 * delta)
 		rail_catch_risk = minf(1.0, rail_catch_risk + (delta / rail_catch_time) / _board_barrel_stability)
 		if rail_catch_risk >= 1.0:
 			_enter_wipeout("RAIL_CATCH")
@@ -941,7 +981,7 @@ func _step_carve(delta: float) -> void:
 	var fin_hold_mult := 1.0
 	if is_fin_drifting:
 		fin_hold_mult = 0.70
-		speed_z = maxf(min_speed_z, speed_z - 2.2 * delta)
+		speed_z = maxf(speed_floor, speed_z - 2.2 * delta)
 		_drift_haptic_accum += delta
 		if _drift_haptic_accum >= 0.14:
 			_drift_haptic_accum = 0.0
@@ -959,7 +999,7 @@ func _step_carve(delta: float) -> void:
 	# Heading drives face travel directly; impulses (pumps, backwash) still nudge s_vel briefly.
 	s_vel = lerpf(s_vel, target_s_vel, clampf((effective_grip + 9.0) * delta, 0.0, 1.0))
 	# Sharp turns bleed speed; smooth arcs keep it.
-	speed_z = maxf(min_speed_z, speed_z - carve_turn_rate_now * carve_turn_rate_now * carve_turn_drag * delta)
+	speed_z = maxf(speed_floor, speed_z - carve_turn_rate_now * carve_turn_rate_now * carve_turn_drag * delta)
 
 	# Gravity-driven speed boost dropping down the face; climb trades modest speed for lip projection
 	if s_vel < -0.05:
@@ -987,10 +1027,24 @@ func _step_carve(delta: float) -> void:
 	# so the breaking power pocket catches back up (allowing a roundhouse cutback!) instead of kicking out.
 	var rel_z := wave_z - wave_surface.get_break_z()
 	var on_flat_shoulder := curl < 0.34 or rel_z > wave_surface.open_shoulder_length * 0.72
+	# Whitewash behind the curl: drags you back and shoves you inshore; let it catch you and it's over.
+	whitewash_now = wave_surface.get_whitewash_intensity(wave_z, wave_s)
+	if whitewash_now > 0.0:
+		speed_z = maxf(speed_floor, speed_z - whitewash_drag * minf(whitewash_now, 1.0) * delta)
+		s_vel -= minf(whitewash_now, 1.0) * 0.18 * delta
+		_com_pos.y += sin(wave_surface.elapsed_time * 17.0) * minf(whitewash_now, 1.0) * 0.6 * delta
+		if whitewash_now >= 1.0:
+			_enter_wipeout("WHITEWASHED")
+			return
 	if stall_amt > 0.05:
-		speed_z = maxf(min_speed_z, speed_z - stall_drag * stall_amt * delta)
+		speed_z = maxf(speed_floor, speed_z - stall_drag * stall_amt * delta)
+	elif on_flats:
+		# Flat water: no wave pushing you, so speed bleeds off — faster the further inshore.
+		var d := -wave_s * wave_surface.flats_unit_m
+		var drag := flats_drag + flats_drag_per_m * d - maxf(lean, 0.0) * 0.5
+		speed_z = maxf(speed_floor, speed_z - maxf(0.2, drag) * delta)
 	elif on_flat_shoulder:
-		var catchup_speed := maxf(min_speed_z, wave_surface.peel_speed * 0.68 + maxf(lean, 0.0) * 1.2)
+		var catchup_speed := maxf(speed_floor, wave_surface.peel_speed * 0.68 + maxf(lean, 0.0) * 1.2)
 		speed_z = lerpf(speed_z, catchup_speed, 1.85 * delta)
 	else:
 		if lean > 0.0:
@@ -1001,10 +1055,10 @@ func _step_carve(delta: float) -> void:
 		var decay_rate := 0.22 if speed_z > trim_target else 0.60
 		speed_z = lerpf(speed_z, trim_target, decay_rate * delta)
 
-	speed_z = clampf(speed_z, min_speed_z, max_speed_z + _board_speed_bonus)
+	speed_z = clampf(speed_z, speed_floor, max_speed_z + _board_speed_bonus)
 	# Along-the-line travel follows the board heading: carving back toward the curl moves you back into the pocket.
 	wave_z += speed_z * cos(carve_heading) * delta
-	wave_s = clampf(wave_s + s_vel * delta, 0.06, 0.87)
+	wave_s = clampf(wave_s + s_vel * delta, -wave_surface.flats_max_s, 0.87)
 
 	sample = wave_surface.sample(wave_z, wave_s)
 	_update_flow_and_judging(sample, delta, false)
@@ -1049,8 +1103,12 @@ func _step_carve(delta: float) -> void:
 		_launch_air(sample)
 		return
 
-	if sample["curl_amount"] > 1.24 and wave_s > 0.18:
+	# Behind the curl high on the face the lip lands on you; lower down the whitewash (above) gets you.
+	if sample["curl_amount"] > 1.24 and wave_s > 0.45:
 		_enter_wipeout("WHITEWATER_CRUSH")
+		return
+	if on_flats and speed_z <= flats_finish_speed and whitewash_now < 0.5:
+		_finish_ride_on_flats()
 		return
 	elif wave_s >= lip_blowout_s:
 		if speed_z >= min_air_speed_z and s_vel >= 0.08:
@@ -1071,6 +1129,10 @@ func _step_carve(delta: float) -> void:
 			_emit_trick_feedback(slab_res)
 		_set_state(State.BARREL)
 		prompt_updated.emit("IN THE TUBE — LEFT THUMB KEEPS THE BALANCE NEEDLE CENTRED", Color(0.45, 0.96, 0.94))
+	elif whitewash_now > 0.35:
+		prompt_updated.emit("WHITEWASH ON YOUR TAIL — LEAN FORWARD & GET AHEAD OF IT!", Color(1.0, 0.62, 0.34))
+	elif on_flats:
+		prompt_updated.emit("INSIDE FLATS — SPEED BLEEDING OFF. TURN BACK TO THE WAVE OR RIDE IT IN", Color(0.80, 0.92, 1.0))
 	elif _tube_forming(sample, rel_z):
 		prompt_updated.emit("TUBE FORMING — LEAN BACK ON THE RIGHT THUMB TO STALL INTO THE BARREL", Color(0.45, 0.96, 0.94))
 	elif on_flat_shoulder:

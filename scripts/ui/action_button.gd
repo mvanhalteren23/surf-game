@@ -25,6 +25,10 @@ var sweet_from: float = 0.42
 var sweet_to: float = 0.86
 ## When true the button breathes and glows (e.g. inside the pop-up window).
 var ready_glow: bool = false
+## Blink hard to say "do it now" (STAND UP in the optimal pop-up window).
+var flash: bool = false
+## Shown but not usable yet (e.g. STAND UP while still paddling into the wave).
+var dimmed: bool = false
 ## Small text under the caption ("HOLD = SPRINT", "NOW!").
 var hint: String = ""
 ## Animation phase for the icon (the paddle arm follows the surfer's stroke).
@@ -126,8 +130,17 @@ func _draw() -> void:
 	var c := _center()
 	var press_scale := 0.94 if _pressed else 1.0
 	var breathe := (0.5 + 0.5 * sin(_time * 9.0)) if ready_glow else 0.0
-	var r := radius * press_scale * (1.0 + 0.05 * breathe)
+	var blink := 0.0
+	if flash:
+		blink = 1.0 if fmod(_time, 0.24) < 0.13 else 0.25
+	var r := radius * press_scale * (1.0 + 0.05 * breathe + 0.07 * blink)
 	var col := accent
+	if dimmed:
+		col = Color(accent.r * 0.55 + 0.2, accent.g * 0.55 + 0.2, accent.b * 0.55 + 0.2, 0.55)
+	if flash:
+		# Bright pulsing fill + white halo so it reads instantly in a thumb's peripheral vision.
+		draw_circle(c, r + 22.0 * blink + 6.0, Color(1.0, 1.0, 0.85, 0.30 * blink))
+		draw_circle(c, r, Color(col.r, col.g, col.b, 0.55 + 0.4 * blink))
 
 	# Glow + body
 	if ready_glow or _pulse > 0.0:
@@ -151,7 +164,7 @@ func _draw() -> void:
 		draw_arc(c, ring_r, -PI * 0.5, -PI * 0.5 + TAU * clampf(ring_value, 0.0, 1.0), 48, ring_color, 5.0, true)
 
 	# Icon
-	var icon_col := Color(0.95, 0.99, 1.0, 0.96)
+	var icon_col := Color(0.95, 0.99, 1.0, 0.45 if dimmed else 0.96)
 	match kind:
 		Kind.PADDLE:
 			_draw_paddle_icon(c + Vector2(-r * 0.04, r * 0.02), r * 0.80, icon_col)

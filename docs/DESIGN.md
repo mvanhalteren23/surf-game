@@ -20,7 +20,9 @@ A mobile-first surf game that feels like *surfing*, not like a menu of tricks. S
 - Tube: locked behind-the-rider camera and a balance needle that gets harder the longer you stay.
 - Tricks with a 1x–8x flow multiplier. Ghosts, Daily Wave (server seed), crews, leaderboard (Supabase).
 - Missions, XP, levels, personal bests; start menu, pause, results.
-- Art: greybox (primitive meshes, a Mixamo rig, a stylised water shader). No audio pass yet.
+- Inside flats between the wave and the beach (rideable, speed bleeds off, clean finish); whitewash behind the curl that catches riders who fall behind.
+- Paddle-in with PADDLE + STAND UP buttons; STAND UP flashes in the optimal pop-up window.
+- Art: greybox (primitive meshes, a Mixamo rig painted as a blond surfer dude, a stylised water shader). No audio pass yet.
 
 ## What "polished v1.0" means
 A build we would be happy to put on the Play Store internal track and hand to strangers.
