@@ -37,11 +37,13 @@ var progression: Progression
 ## True while the title screen is up (gameplay paused behind it).
 var in_start_menu: bool = false
 var start_menu: StartMenu
+## Guided first wave (paddle -> pop-up -> carve -> stall). The heat clock waits while it runs.
+var guided_wave: GuidedWave
 
 # Gameplay nodes frozen while paused or showing results. HUD layers keep running.
 const _GAMEPLAY_NODES: Array[String] = [
 	"WaveSurface", "WaveMesh", "HazardManager", "SurferController", "SurfCamera",
-	"GhostRecorder", "MultiGhostManager", "AudioController", "TouchLayer",
+	"GhostRecorder", "MultiGhostManager", "AudioController", "TouchLayer", "GuidedWave",
 ]
 const _ALWAYS_NODES: Array[String] = ["TunerHUD", "SocialHUD", "SocialClient"]
 
@@ -97,6 +99,15 @@ func _ready() -> void:
 	apply_surf_spot("DAWN_REEF", false)
 	start_new_heat()
 	if show_start_menu_on_launch and DisplayServer.get_name() != "headless":
+		open_first_screen()
+
+
+## What the player sees on launch. A first launch (no save) goes straight into the guided wave,
+## paddling within seconds; everyone else gets the title screen.
+func open_first_screen() -> void:
+	if progression != null and progression.needs_guided_wave():
+		start_guided_wave()
+	else:
 		show_start_menu()
 
 
@@ -109,6 +120,7 @@ func show_start_menu() -> void:
 		add_child(start_menu)
 		start_menu.surf_pressed.connect(_on_menu_surf)
 		start_menu.daily_pressed.connect(_on_menu_daily)
+		start_menu.guided_pressed.connect(start_guided_wave)
 	in_start_menu = true
 	awaiting_restart = false
 	start_menu.open()
@@ -130,15 +142,56 @@ func _set_hud_visible(v: bool) -> void:
 		var layer := get_node_or_null(n) as CanvasLayer
 		if layer != null:
 			layer.visible = v
+	if guided_wave != null:
+		guided_wave.visible = v and guided_wave.active
+
+
+## Starts (or replays) the guided first wave at Dawn Reef. One prompt at a time; the heat
+## clock is held until it is finished or skipped.
+func start_guided_wave() -> void:
+	is_daily_challenge_mode = false
+	apply_surf_spot("DAWN_REEF", false)
+	start_new_heat()
+	if guided_wave == null:
+		guided_wave = GuidedWave.new()
+		add_child(guided_wave)
+		guided_wave.finished.connect(_on_guided_wave_finished)
+	guided_wave.begin(surfer)
+	if tuner_hud != null:
+		tuner_hud.set_prompt_suppressed(true)
+
+
+func is_guided_wave_active() -> bool:
+	return guided_wave != null and guided_wave.active
+
+
+func _cancel_guided_wave() -> void:
+	if is_guided_wave_active():
+		guided_wave.cancel()
+	if tuner_hud != null:
+		tuner_hud.set_prompt_suppressed(false)
+
+
+func _on_guided_wave_finished(skipped: bool) -> void:
+	if progression != null:
+		progression.mark_guided_wave_done()
+	if tuner_hud != null:
+		tuner_hud.set_prompt_suppressed(false)
+		tuner_hud.show_banner("GUIDED WAVE SKIPPED — HEAT ON!" if skipped else "NICE! YOU'RE A SURFER NOW — HEAT ON!", Color(0.55, 1.0, 0.72), 2.8)
+	# The full 90 seconds start now.
+	_heat_timer = 0.0
+	time_remaining = heat_duration_sec
 
 
 func _on_menu_surf(spot_id: String) -> void:
+	_cancel_guided_wave()
 	hide_start_menu()
 	is_daily_challenge_mode = false
 	apply_surf_spot(spot_id, true)
 
 
 func _on_menu_daily() -> void:
+	_cancel_guided_wave()
 	hide_start_menu()
 	var social_hud := get_node_or_null("SocialHUD")
 	if social_hud != null and social_hud.has_method("open_daily_panel"):
@@ -155,6 +208,11 @@ func _physics_process(delta: float) -> void:
 	time_remaining = maxf(0.0, heat_duration_sec - _heat_timer)
 	if progression != null and surfer != null:
 		progression.tick_live(surfer.trick_system)
+	if is_guided_wave_active():
+		# No clock pressure while learning: the heat starts when the guide ends.
+		_heat_timer = 0.0
+		time_remaining = heat_duration_sec
+		return
 	if _heat_timer >= heat_duration_sec:
 		_end_heat_and_wait()
 
@@ -248,6 +306,7 @@ func start_daily_challenge_run(attempt_source: String = "free") -> Dictionary:
 	if not bool(check.get("ok", false)):
 		return check
 
+	_cancel_guided_wave()
 	is_daily_challenge_mode = true
 	active_attempt_source = attempt_source
 	var day_seed: int = int(check.get("swell_seed", 20261214))

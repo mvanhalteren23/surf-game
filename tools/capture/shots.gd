@@ -5,6 +5,10 @@ extends SceneTree
 ##   ride_wide.png    normal follow camera mid-carve
 ##   ride_close.png   close crop on the board, wake and waterline
 ##   tube.png         inside the barrel (tube cam, balance needle, lean gauge)
+##   howto.png        HOW TO RIDE page (with PLAY THE GUIDED WAVE)
+##   guided_paddle.png  guided first wave, step 1 card while paddling in
+##   guided_stall.png   guided first wave, step 4 card while riding
+##   guided_done.png    guided first wave, completion card
 ## Usage (from repo root, after tools/agent_setup.sh):
 ##   xvfb-run -a -s "-screen 0 1280x720x24" godot --rendering-driver vulkan --resolution 1280x720 \
 ##     --script tools/capture/shots.gd -- <out_dir> [SPOT_ID]
@@ -79,11 +83,43 @@ func _process(_d: float) -> bool:
 
 	match _phase:
 		"menu":
+			if _frame == 5 and not loop.in_start_menu:
+				# A fresh profile launches into the guided wave; open the menu for the shot.
+				loop.show_start_menu()
 			if _frame == 20:
 				if loop.in_start_menu:
 					_snap("menu")
-				loop.hide_start_menu()
+					loop.start_menu._show_howto(true)
+			if _frame == 26:
+				if loop.in_start_menu:
+					_snap("howto")
+				loop.start_guided_wave()
+				# Tick the guide in lockstep with the rider (slow software rendering runs extra physics steps).
+				loop.guided_wave.set_physics_process(false)
+				(_inst.get_node("HazardManager") as HazardManager).enabled = false
+				_phase = "guided"
+				_phase_frame = 0
+		"guided":
+			loop.guided_wave.tick(DT)
+			if _phase_frame == 30:
 				surfer.skip_intro()
+			if surfer.state == SurferController.State.PADDLE and _phase_frame % 28 == 0:
+				surfer.paddle_stroke()
+			if _phase_frame == 120:
+				_snap("guided_paddle")
+				surfer.skip_intro()
+				_start_ride(loop, wave, surfer, 20.0)
+				loop.guided_wave._set_step(GuidedWave.Step.STALL)
+				_phase = "guided_ride"
+				_phase_frame = 0
+		"guided_ride":
+			loop.guided_wave.tick(DT)
+			touch.lean_input = -0.8 if _phase_frame > 40 else 0.0
+			if _phase_frame == 40:
+				_snap("guided_stall")
+			if _phase_frame == 100:
+				_snap("guided_done")
+				loop._cancel_guided_wave()
 				_start_ride(loop, wave, surfer, 20.0)
 				_phase = "ride"
 				_phase_frame = 0

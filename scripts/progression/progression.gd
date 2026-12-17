@@ -46,6 +46,9 @@ var xp: int = 0
 var level: int = 1
 var personal_bests: Dictionary = {} # spot_id -> {"score": int, "heat": float, "date": String}
 var lifetime: Dictionary = {"heats": 0, "tricks": 0, "best_combo": 0, "longest_tube": 0.0}
+## True once the guided first wave has been finished or skipped. Saves made before the guide
+## existed count as done, so returning players never get it forced on them.
+var guided_wave_done: bool = false
 var day_states: Dictionary = {} # date_key -> {"progress": {id: float}, "done": [ids], "swept": bool}
 
 var _social_client: SocialClient
@@ -342,6 +345,7 @@ func save_state() -> void:
 		"personal_bests": personal_bests,
 		"lifetime": lifetime,
 		"day_states": day_states,
+		"guided_wave_done": guided_wave_done,
 	})
 
 
@@ -356,6 +360,7 @@ func load_state() -> void:
 	if not (parsed is Dictionary):
 		push_warning("Progression: save file unreadable, starting fresh")
 		return
+	guided_wave_done = bool(parsed.get("guided_wave_done", true))
 	xp = maxi(0, int(parsed.get("xp", 0)))
 	level = maxi(1, int(parsed.get("level", 1)))
 	if parsed.get("personal_bests") is Dictionary:
@@ -374,6 +379,16 @@ func load_state() -> void:
 				}
 
 
+## First launch (no save) or a player who left the guide unfinished: show the guided wave.
+func needs_guided_wave() -> bool:
+	return not guided_wave_done
+
+
+func mark_guided_wave_done() -> void:
+	guided_wave_done = true
+	save_state()
+
+
 func _prune_old_days() -> void:
 	var keys := day_states.keys()
 	keys.sort()
@@ -385,6 +400,7 @@ func _prune_old_days() -> void:
 func reset_for_tests() -> void:
 	xp = 0
 	level = 1
+	guided_wave_done = false
 	personal_bests = {}
 	lifetime = {"heats": 0, "tricks": 0, "best_combo": 0, "longest_tube": 0.0}
 	day_states = {}

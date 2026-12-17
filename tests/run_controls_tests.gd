@@ -27,6 +27,7 @@ func _process(_delta: float) -> bool:
 	_test_carving_and_tube_cam()
 	_test_lean_tube_balance_and_menu()
 	_test_flats_whitewash_popup_skin()
+	_test_guided_first_wave()
 	if _failures.is_empty():
 		print("=== ALL TESTS PASSED ===")
 		quit(0)
@@ -540,6 +541,163 @@ func _test_flats_whitewash_popup_skin() -> void:
 		_assert(hair_c > 200 and skin_c > verts.size() / 4, "Body mesh is painted: blond scalp (%d) and tan skin (%d)" % [hair_c, skin_c])
 	else:
 		_assert(false, "Found the rider body mesh")
+	inst.queue_free()
+
+
+## One tick of everything the guided wave depends on, including the heat clock and the guide.
+func _tick_guided(loop: GameLoop, wave: WaveSurface, surfer: SurferController, cam: SurfCamera) -> void:
+	_tick_all(wave, surfer, cam)
+	loop._physics_process(DT)
+	loop.guided_wave.tick(DT)
+
+
+func _test_guided_first_wave() -> void:
+	var packed := load("res://scenes/main_greybox.tscn") as PackedScene
+	var inst := packed.instantiate()
+	root.add_child(inst)
+	var loop := inst as GameLoop
+	var wave := inst.get_node("WaveSurface") as WaveSurface
+	var surfer := inst.get_node("SurferController") as SurferController
+	var cam := inst.get_node("SurfCamera") as SurfCamera
+	var touch := inst.get_node("TouchLayer/TouchControls") as TouchControls
+	surfer.screen_relative_steering = false
+	touch.lean_input = 0.0
+	touch.steer_input = Vector2.ZERO
+	var prog := loop.progression
+	var saved_done := prog.guided_wave_done
+
+	# --- First launch (no save) opens the guided wave, not the menu ----------------------
+	prog.guided_wave_done = false
+	loop.open_first_screen()
+	(loop.get_node("HazardManager") as HazardManager).enabled = false
+	var g := loop.guided_wave
+	_assert(g != null and g.active and not loop.in_start_menu and g.step == GuidedWave.Step.PADDLE,
+		"First launch (no save) starts the guided wave at step 1 (PADDLE), not the title screen")
+	_assert(loop.current_spot.spot_id == "DAWN_REEF", "Guided wave runs at Dawn Reef")
+	_assert(not (loop.tuner_hud._prompt_label as Label).visible, "Only the guide's prompt shows (rider prompt line hidden)")
+
+	var order: Array[int] = []
+	g.step_changed.connect(func(st: int) -> void: order.append(st))
+	var fin := {"n": 0, "skipped": true}
+	g.finished.connect(func(sk: bool) -> void:
+		fin["n"] += 1
+		fin["skipped"] = sk
+	)
+
+	# --- Step 1: nothing advances until the rider paddles into the wave -----------------
+	for _i in range(25):
+		_tick_guided(loop, wave, surfer, cam)
+	surfer.skip_intro()
+	for _i in range(240):
+		_tick_guided(loop, wave, surfer, cam)
+	_assert(g.step == GuidedWave.Step.PADDLE and surfer.state == SurferController.State.PADDLE,
+		"Without paddling the guide stays on PADDLE (state %s)" % SurferController.State.keys()[surfer.state])
+	_assert(loop.time_remaining == loop.heat_duration_sec, "Heat clock is held while the guide runs (%.1fs left)" % loop.time_remaining)
+
+	# Scripted rider: paddle in, pop up in the window.
+	var popped := false
+	for t_i in range(1200):
+		match surfer.state:
+			SurferController.State.PADDLE:
+				if surfer.duck_dive_alert:
+					surfer._on_swipe_down()
+				if t_i % 28 == 0:
+					surfer._on_paddle_stroke()
+				touch.is_stalling = (surfer.tail_lift_ratio > 0.2 or surfer.paddle_eta_sec < 3.5) and surfer.paddle_stamina > 0.25
+			SurferController.State.DROP_IN:
+				touch.is_stalling = false
+				touch.steer_input = Vector2(-signf(surfer.drop_balance) * 0.65, 0.0)
+				if g.step == GuidedWave.Step.POP_UP and surfer.is_optimal_stand_up_time():
+					surfer.trigger_stand_up()
+		_tick_guided(loop, wave, surfer, cam)
+		if surfer.state == SurferController.State.CARVE:
+			popped = true
+			break
+	touch.is_stalling = false
+	touch.steer_input = Vector2.ZERO
+	_assert(popped and order.slice(0, 2) == [GuidedWave.Step.POP_UP, GuidedWave.Step.CARVE],
+		"Paddling in completes PADDLE, standing up completes POP UP (steps %s)" % str(order))
+
+	# --- Step 3: riding straight does not count as a carve ------------------------------
+	for _i in range(20):
+		_tick_guided(loop, wave, surfer, cam)
+	_assert(g.step == GuidedWave.Step.CARVE, "Riding straight does not complete CARVE")
+	var carve_ticks := 0
+	touch.steer_input = Vector2(0.0, 1.0)
+	for _i in range(120):
+		_tick_guided(loop, wave, surfer, cam)
+		carve_ticks += 1
+		if g.carve_went_up:
+			break
+	_assert(g.carve_went_up and g.step == GuidedWave.Step.CARVE, "Going up the face is only half the carve")
+	touch.steer_input = Vector2(0.0, -1.0)
+	for _i in range(120):
+		_tick_guided(loop, wave, surfer, cam)
+		carve_ticks += 1
+		if g.step != GuidedWave.Step.CARVE:
+			break
+	touch.steer_input = Vector2.ZERO
+	_assert(g.step == GuidedWave.Step.STALL, "Up the face then back down completes CARVE in %.2fs (state %s)" % [carve_ticks * DT, SurferController.State.keys()[surfer.state]])
+
+	# --- Step 4: lean back and hold -----------------------------------------------------
+	for _i in range(20):
+		_tick_guided(loop, wave, surfer, cam)
+	_assert(g.step == GuidedWave.Step.STALL, "Riding without leaning back does not complete STALL")
+	var stall_ticks := 0
+	touch.lean_input = -1.0
+	for _i in range(180):
+		_tick_guided(loop, wave, surfer, cam)
+		stall_ticks += 1
+		if g.step == GuidedWave.Step.DONE:
+			break
+	touch.lean_input = 0.0
+	_assert(g.step == GuidedWave.Step.DONE, "Leaning back completes STALL in %.2fs" % (stall_ticks * DT))
+	_assert(order == [GuidedWave.Step.POP_UP, GuidedWave.Step.CARVE, GuidedWave.Step.STALL, GuidedWave.Step.DONE],
+		"Steps run strictly in order: paddle, pop-up, carve, stall (%s)" % str(order))
+
+	# --- Finish: saved, never shown again, heat clock starts ----------------------------
+	for _i in range(int(g.done_card_sec / DT) + 5):
+		_tick_guided(loop, wave, surfer, cam)
+	_assert(fin["n"] == 1 and not fin["skipped"] and not g.active, "Guide finishes once after the done card")
+	_assert(prog.guided_wave_done and not prog.needs_guided_wave(), "Finishing is saved in progression")
+	_assert((loop.tuner_hud._prompt_label as Label).visible, "Rider prompts come back after the guide")
+	for _i in range(60):
+		_tick_guided(loop, wave, surfer, cam)
+	_assert(loop.time_remaining < loop.heat_duration_sec - 0.9, "The 90s heat clock runs once the guide is done (%.1fs left)" % loop.time_remaining)
+	loop.open_first_screen()
+	_assert(loop.in_start_menu and not g.active, "Next launch opens the title screen, not the guide")
+
+	# --- HOW TO RIDE replays it; SKIP ends it ---------------------------------------------
+	var btn := loop.start_menu.find_child("GuidedWaveButton", true, false) as Button
+	_assert(btn != null, "HOW TO RIDE has a PLAY THE GUIDED WAVE button")
+	if btn != null:
+		btn.pressed.emit()
+	_assert(g.active and g.step == GuidedWave.Step.PADDLE and not loop.in_start_menu and not loop.is_paused(),
+		"PLAY THE GUIDED WAVE replays the guide from step 1")
+	g.skip()
+	_assert(fin["n"] == 2 and fin["skipped"] and not g.active and prog.guided_wave_done, "SKIP ends the guide and counts as done")
+
+	# --- Saves from before the guide existed count as done ----------------------------------
+	var had_file := FileAccess.file_exists(Progression.SAVE_PATH)
+	var backup := FileAccess.get_file_as_string(Progression.SAVE_PATH) if had_file else ""
+	SocialClient._write_json_atomic(Progression.SAVE_PATH, {"version": 1, "xp": 300, "level": 2})
+	var p2 := Progression.new()
+	p2.load_state()
+	_assert(not p2.needs_guided_wave(), "Existing players (old save, no guide flag) are not forced through the guide")
+	p2.guided_wave_done = false
+	p2.save_state()
+	var p3 := Progression.new()
+	p3.load_state()
+	_assert(p3.needs_guided_wave(), "An unfinished guide is saved and offered again next launch")
+	p2.free()
+	p3.free()
+	if had_file:
+		var f := FileAccess.open(Progression.SAVE_PATH, FileAccess.WRITE)
+		f.store_string(backup)
+		f.close()
+	else:
+		DirAccess.remove_absolute(ProjectSettings.globalize_path(Progression.SAVE_PATH))
+	prog.guided_wave_done = saved_done
 	inst.queue_free()
 
 
