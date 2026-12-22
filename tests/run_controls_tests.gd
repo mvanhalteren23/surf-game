@@ -30,6 +30,8 @@ func _process(_delta: float) -> bool:
 	_test_standup_anytime_and_balance_bar()
 	_test_power_zone_and_tube_entry()
 	_test_sticky_lean_stick()
+	_test_slow_motion_and_forgiving_airs()
+	_test_fewer_obstacles()
 	if _failures.is_empty():
 		print("=== ALL TESTS PASSED ===")
 		quit(0)
@@ -775,3 +777,104 @@ func _test_sticky_lean_stick() -> void:
 	else:
 		_assert(false, "Found a visible corner button to test against")
 	inst.queue_free()
+
+
+## Steps the ride the way the engine does: 60 real ticks a second, each scaled by Engine.time_scale.
+func _tick_scaled(wave: WaveSurface, surfer: SurferController, cam: SurfCamera) -> void:
+	var dt := Engine.time_scale / 60.0
+	wave._physics_process(dt)
+	surfer._physics_process(dt)
+	cam._physics_process(dt)
+
+
+func _test_slow_motion_and_forgiving_airs() -> void:
+	var packed := load("res://scenes/main_greybox.tscn") as PackedScene
+	var inst := packed.instantiate()
+	root.add_child(inst)
+	var loop := inst as GameLoop
+	var wave := inst.get_node("WaveSurface") as WaveSurface
+	var surfer := inst.get_node("SurferController") as SurferController
+	var cam := inst.get_node("SurfCamera") as SurfCamera
+	var touch := inst.get_node("TouchLayer/TouchControls") as TouchControls
+	surfer.screen_relative_steering = false
+
+	# Hands-off air on every break, with the stick still held over from the take-off turn.
+	for spot in ["DAWN_REEF", "EMERALD_POINT", "SUNSET_SLAB"]:
+		_setup_open_face(loop, wave, surfer, spot)
+		Engine.time_scale = 1.0
+		surfer.wave_z = wave.get_break_z() + 5.0
+		surfer.wave_s = 0.80
+		surfer.speed_z = 13.5
+		touch.lean_input = 0.0
+		touch.steer_input = Vector2(0.7, 0.0)
+		surfer._launch_air(wave.sample(surfer.wave_z, surfer.wave_s))
+		var slowest := 1.0
+		var ticks := 0
+		while surfer.state == SurferController.State.AIR and ticks < 400:
+			_tick_scaled(wave, surfer, cam)
+			slowest = minf(slowest, Engine.time_scale)
+			ticks += 1
+		_assert(slowest < 0.55, "%s: time slows in the air (%.2fx, %.1f s to react)" % [spot, slowest, ticks / 60.0])
+		_assert(surfer.state == SurferController.State.CARVE,
+			"%s: a stick held from take-off no longer crashes a simple air (state=%d)" % [spot, surfer.state])
+		var just_landed := Engine.time_scale
+		touch.steer_input = Vector2(0.4, 0.0)
+		for _i in range(45):
+			_tick_scaled(wave, surfer, cam)
+		_assert(just_landed < 0.9 and Engine.time_scale == 1.0, "%s: time eases back to normal after landing" % spot)
+
+	# Tube.
+	_setup_open_face(loop, wave, surfer)
+	Engine.time_scale = 1.0
+	var inside := _stall_into_barrel(wave, surfer, cam, touch)
+	for _i in range(20):
+		_tick_scaled(wave, surfer, cam)
+	_assert(inside and surfer.state == SurferController.State.BARREL and absf(Engine.time_scale - surfer.tube_time_scale) < 0.05,
+		"Time slows in the barrel (%.2fx)" % Engine.time_scale)
+
+	# Thumb timing stays in real seconds.
+	Engine.time_scale = 0.5
+	touch._right_touch_id = 7
+	touch._right_hold_time = 0.0
+	for _i in range(30):
+		touch._process(0.5 / 60.0)
+	_assert(absf(touch._right_hold_time - 0.5) < 0.02, "Flick timing ignores slow motion (%.2f s held)" % touch._right_hold_time)
+	touch._right_touch_id = -1
+
+	surfer._enter_wipeout("TEST")
+	_assert(Engine.time_scale == 1.0, "A wipeout runs at normal speed")
+
+	# Too slow at the lip: slide back down instead of wiping out.
+	_setup_open_face(loop, wave, surfer)
+	surfer.wave_z = wave.get_break_z() + 12.0
+	surfer.wave_s = surfer.lip_blowout_s + 0.01
+	surfer.speed_z = 9.0
+	surfer.s_vel = 0.3
+	touch.lean_input = 0.0
+	touch.steer_input = Vector2(0.3, -0.9)
+	for _i in range(24):
+		_tick_all(wave, surfer, cam)
+	_assert(surfer.state == SurferController.State.CARVE and surfer.wave_s < surfer.lip_blowout_s - 0.03,
+		"Reaching the lip too slowly slides you back down the face (s=%.2f)" % surfer.wave_s)
+	touch.steer_input = Vector2.ZERO
+	Engine.time_scale = 1.0
+	inst.queue_free()
+
+
+func _test_fewer_obstacles() -> void:
+	var hz := HazardManager.new()
+	hz.wave_surface = WaveSurface.new()
+	var bad := 0
+	var active := 0
+	for spot_id in ["DAWN_REEF", "EMERALD_POINT", "SUNSET_SLAB"]:
+		hz._spot = SurfSpotConfig.get_spot(spot_id)
+		for slot in range(1, 201):
+			var spec := hz._eval_slot_spec(slot, 70.0)
+			if not bool(spec["active"]):
+				continue
+			active += 1
+			if int(spec["type"]) in [HazardManager.HazardType.REEF_ROCK, HazardManager.HazardType.DRIFTWOOD]:
+				bad += 1
+	_assert(bad == 0 and active > 200 and active < 400, "No reef rocks or driftwood; about half the slots are empty (%d of 600 used)" % active)
+	hz.wave_surface.free()
+	hz.free()

@@ -23,6 +23,11 @@ const HAZARD_META: Dictionary = {
 @export var surfer: SurferController
 @export var enabled: bool = true
 @export var pool_size: int = 8
+## Obstacles that appear. Reef rocks and driftwood are out: they sat right in the riding line.
+@export var allowed_types: Array[int] = [HazardType.OTHER_SURFER, HazardType.BOOGIE_BOARDER, HazardType.CHANNEL_BUOY]
+## Share of slots that hold an obstacle, and how much further apart slots are than the spot's spacing.
+@export var slot_fill: float = 0.50
+@export var spacing_mult: float = 1.6
 @export var near_miss_margin: float = 2.4
 @export var air_over_horizontal_radius: float = 3.2
 @export var air_over_min_clearance_y: float = 0.60
@@ -82,7 +87,7 @@ func _physics_process(_delta: float) -> void:
 	if _last_seed != wave_surface.swell_seed:
 		reset_hazards()
 
-	var spacing := maxf(28.0, _spot.hazard_spacing_m)
+	var spacing := maxf(28.0, _spot.hazard_spacing_m * spacing_mult)
 	var surfer_z := surfer.wave_z
 	var min_slot := maxi(2, int(floorf((surfer_z - 20.0) / spacing)))
 	var max_slot := min_slot + pool_size - 1
@@ -127,8 +132,8 @@ func _eval_slot_spec(slot: int, spacing: float) -> Dictionary:
 	var f2 := float(h2 & 0xFFFF) / 65535.0
 	var f3 := float((h2 >> 16) & 0xFFFF) / 65535.0
 
-	# Keep lineup sparse (~62% of slots populated -> ~65-75m average real spacing)
-	if f0 > 0.62:
+	# Keep the lineup open so there is room to ride and do tricks.
+	if f0 > slot_fill:
 		return {"active": false}
 
 	var htype := _pick_hazard_type(f1)
@@ -151,15 +156,18 @@ func _pick_hazard_type(u: float) -> HazardType:
 	if weights.size() < 5:
 		return HazardType.REEF_ROCK
 	var total := 0.0
-	for w in weights:
-		total += maxf(0.0, w)
+	for i in range(5):
+		if i in allowed_types:
+			total += maxf(0.0, weights[i])
 	var target := u * maxf(0.001, total)
 	var accum := 0.0
 	for i in range(5):
+		if i not in allowed_types:
+			continue
 		accum += maxf(0.0, weights[i])
 		if target <= accum:
 			return i as HazardType
-	return HazardType.DRIFTWOOD
+	return HazardType.CHANNEL_BUOY
 
 
 func _check_surfer_interaction(entry: Dictionary, hazard_pos: Vector3) -> void:
@@ -167,7 +175,7 @@ func _check_surfer_interaction(entry: Dictionary, hazard_pos: Vector3) -> void:
 	if _resolved_slots.has(slot):
 		return
 	var st := surfer.state
-	if st != SurferController.State.CARVE and st != SurferController.State.BARREL and st != SurferController.State.AIR:
+	if st != SurferController.State.CARVE and st != SurferController.State.AIR: # no collisions in the tube: you can't steer around things in there
 		return
 
 	var htype: HazardType = entry["type"] as HazardType
@@ -194,7 +202,7 @@ func _check_surfer_interaction(entry: Dictionary, hazard_pos: Vector3) -> void:
 		return
 
 	# 3. Close-call dodge after cleanly passing past the obstacle's Z within near-miss range
-	if (st == SurferController.State.CARVE or st == SurferController.State.BARREL):
+	if st == SurferController.State.CARVE:
 		var passed_z := sp.z - hazard_pos.z
 		if passed_z >= 0.4 and passed_z <= 2.2 and horiz_dist > hit_r and horiz_dist <= hit_r + near_miss_margin:
 			_resolved_slots[slot] = true

@@ -33,6 +33,9 @@ Playable high-skill greybox built for **Mac + Pixel 10 Pro** (Android/Vulkan) wi
 ### Carving, cutbacks & snaps
 - The board has a real heading. Full stick turns it fast (about 4.6 rad/s at speed); a light touch holds a gentle angle; letting go trims back down the line.
 - **Cutback**: pull the stick back toward the curl. Turning ~140° scores **POWER CUTBACK**; coming all the way round (~205°+) scores **ROUNDHOUSE CUTBACK**.
+- **Airs**: hands-off, the board is aimed to come down mid-face. Up/down on the stick moves the landing spot; the stick only spins the board after you've let it centre once. Let go on the way down and it levels out. Still crooked past 38° or down in the trough = wipeout.
+- **Too slow at the lip**: you slide back down the face instead of wiping out (unless you're right under the curl). Pick up speed, then launch.
+- **Obstacles**: only other surfers, boogie boarders and channel buoys, well spaced, and nothing can hit you inside the barrel.
 - **Vertical snap**: drive up the face, then whip it back down fast near the lip.
 - **Bottom turn**: a hard turn out of the trough charges your next top turn or air.
 - Sharp turns bleed some speed. Cranking a hard turn while slow (under ~7 m/s) bogs the rail and can catch it; at speed with weight on the tail, the fins release into a drift instead.
@@ -50,6 +53,7 @@ Playable high-skill greybox built for **Mac + Pixel 10 Pro** (Android/Vulkan) wi
   If something's off the prompt tells you what ("TOO FAST", "TOO HIGH", "SQUARE UP"…). A sloppy entry starts the balance needle off-centre. Get caught high under the falling lip without the set-up and it takes you out (**CAUGHT INSIDE**).
 - Once inside, lean forward to hold your depth — stay stalled and the curl swallows you from behind (**CLAMPED SHUT**). Only an exit out the front counts as a clean tube.
 - When the section starts to throw, the prompt says **TUBE FORMING**.
+- **Slow motion**: time eases down to about half speed in the air and 60% in the barrel, then back to normal, so you have more real time to steer, swipe and balance.
 - Inside, the camera sits **behind you, locked on the tube's centre line**, looking out the mouth. It doesn't chase you around the wall, and in the tube the stick uses fixed directions (up = up the wall toward the lip), so the controls never flip.
 - **Tube balance**: the barrel keeps shoving you up toward the lip or down into the foam ball. A big bar along the bottom of the screen shows it (FOAM on the left, LIP on the right — the wall is on your right in the tube view). Push the left stick the opposite way (left/right, or down/up) to keep the needle in the green; a PUSH arrow shows which way. It gets harder the longer you stay in (full difficulty ~3 s, and still climbing) and the green band shrinks; pin the needle at an end for about a third of a second and you're bucked off (**LOST BALANCE**). Longer holds score more. The turbulence is seeded from the swell, so it's deterministic and ghost-safe.
 
