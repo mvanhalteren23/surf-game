@@ -45,7 +45,7 @@ enum BoardType { SHORTBOARD, TWIN_FISH, BIG_WAVE_GUN }
 @export var pump_spam_drag: float = 3.2
 @export var stall_drag: float = 12.5
 @export var rail_bog_speed_threshold: float = 9.4
-@export var rail_catch_time: float = 0.45
+@export var rail_catch_time: float = 0.90
 @export var fin_cavitation_deg: float = 17.5
 @export var com_stiffness: float = 11.5
 @export var com_damping: float = 4.9
@@ -61,11 +61,22 @@ enum BoardType { SHORTBOARD, TWIN_FISH, BIG_WAVE_GUN }
 @export var tube_balance_control: float = 6.0
 ## How long the needle can sit pinned at the edge before you get bucked off.
 @export var tube_balance_fail_sec: float = 0.32
+## Once you stop stalling, how strongly the wave carries you back up to its own speed (per second).
+@export var tube_carry: float = 1.8
 
 @export_group("Pop-up")
 ## Fraction of the drop-in when standing up is optimal (STAND UP flashes in this window).
 @export var popup_sweet_from: float = 0.42
 @export var popup_sweet_to: float = 0.86
+
+@export_group("Slow Motion")
+## The whole world slows in the air and in the tube so the player has more real time to react.
+@export var enable_slow_motion: bool = true
+## Speed of time while airborne / in the barrel (1.0 = normal).
+@export var air_time_scale: float = 0.5
+@export var tube_time_scale: float = 0.6
+## How quickly time eases in and out of slow motion (higher = snappier), in real time.
+@export var slowmo_ease: float = 10.0
 
 @export_group("Tube Entry")
 ## Getting barrelled is earned: you only get in within a few metres of the curl, and only when set up.
@@ -100,7 +111,7 @@ enum BoardType { SHORTBOARD, TWIN_FISH, BIG_WAVE_GUN }
 ## Converts board speed into face travel (s-units per metre): 12 m/s straight up the face ~ 1.0 s/s.
 @export var carve_face_scale: float = 0.085
 ## Speed lost per (rad/s)^2 of turning — sharp turns bleed speed, smooth arcs keep it.
-@export var carve_turn_drag: float = 0.40
+@export var carve_turn_drag: float = 0.26
 ## How fast the board drifts back to trim (down the line) with the stick released.
 @export var carve_trim_return: float = 1.1
 
@@ -112,16 +123,21 @@ enum BoardType { SHORTBOARD, TWIN_FISH, BIG_WAVE_GUN }
 @export_group("Grounded Airs (8 ft Cap Above Lip)")
 @export var lip_window_min_s: float = 0.70
 @export var lip_blowout_s: float = 0.86
-@export var min_air_speed_z: float = 12.0
+@export var min_air_speed_z: float = 10.5
 ## Grounded air cap: 8.0 feet (2.44 meters) maximum height above local wave lip crest
 @export var max_air_height_above_lip_m: float = 2.44
 @export var air_gravity: float = 17.5
 @export var spin_speed_deg: float = 480.0
 @export var manual_air_spin_rate: float = 230.0
+## Height on the face (0 trough .. 1 lip) a hands-off air is aimed to land at.
+@export var air_landing_target_s: float = 0.46
+## How far the stick can push the landing spot up or down the face while airborne (m/s per second).
+@export var air_steer_accel: float = 4.5
+## On the way down with the stick released, spins within this many degrees of straight level out.
+@export var landing_assist_deg: float = 75.0
 @export var clean_spin_tolerance_deg: float = 22.0
-@export var sketchy_spin_tolerance_deg: float = 36.0
-@export var min_landing_face_s: float = 0.24
-@export var enable_apex_slowmo: bool = true
+@export var sketchy_spin_tolerance_deg: float = 38.0
+@export var min_landing_face_s: float = 0.22
 @export var enable_haptics: bool = true
 @export var show_training_guides: bool = false
 
@@ -268,7 +284,6 @@ var _paddle_anim_intensity: float = 0.0
 @export var paddle_anim_sprint_rate: float = 1.35
 @export var paddle_anim_tap_catchup: float = 2.8
 var _claim_timer: float = 0.0
-var _slowmo_timer: float = 0.0
 var _wipeout_timer: float = 0.0
 
 # Air kinematics
@@ -279,11 +294,14 @@ var _air_spin_deg: float = 0.0
 var _target_spin_deg: float = 0.0
 var _active_grab_timer: float = 0.0
 var _active_air_trick: String = ""
-var _apex_slowmo_used: bool = false
 var _air_trick_lockout_timer: float = 0.0
 var _launch_buffer_timer: float = 0.0
 var _face_trick_cooldown: float = 0.0
 var _lip_coyote_timer: float = 0.0
+## While > 0 the board is sliding back down off the lip, whatever the stick asks for.
+var _lip_slide_timer: float = 0.0
+## Manual air spin only arms once the stick has been centred after take-off.
+var _air_spin_armed: bool = false
 var _active_face_trick: String = ""
 var _face_trick_timer: float = 0.0
 var _face_trick_duration: float = 0.42
@@ -361,6 +379,8 @@ func _physics_process(delta: float) -> void:
 		_face_trick_cooldown = maxf(0.0, _face_trick_cooldown - delta)
 	if _lip_coyote_timer > 0.0:
 		_lip_coyote_timer = maxf(0.0, _lip_coyote_timer - delta)
+	if _lip_slide_timer > 0.0:
+		_lip_slide_timer = maxf(0.0, _lip_slide_timer - delta)
 	if _face_trick_timer > 0.0:
 		_face_trick_timer = maxf(0.0, _face_trick_timer - delta)
 		if _face_trick_timer <= 0.0:
@@ -469,7 +489,6 @@ func get_outfit_name() -> String:
 
 func reset_run() -> void:
 	Engine.time_scale = 1.0
-	_slowmo_timer = 0.0
 	max_recorded_air_height_m = 0.0
 	trick_system.reset_heat()
 	if vfx != null:
@@ -534,7 +553,6 @@ func quick_restart_wave() -> void:
 		skip_intro()
 		return
 	Engine.time_scale = 1.0
-	_slowmo_timer = 0.0
 	_wipeout_timer = 0.0
 	_enter_paddle(respawn_paddle_lead_z)
 
@@ -558,20 +576,25 @@ func _vibrate(ms: int) -> void:
 		Input.vibrate_handheld(ms)
 
 
-func _trigger_slowmo(scale: float, real_duration: float) -> void:
-	if not enable_apex_slowmo:
-		return
-	Engine.time_scale = scale
-	_slowmo_timer = real_duration
+func get_target_time_scale() -> float:
+	if enable_slow_motion:
+		if state == State.AIR:
+			return air_time_scale
+		if state == State.BARREL:
+			return tube_time_scale
+	return 1.0
 
 
+## Eases Engine.time_scale toward the current state's speed. Physics still ticks 60 times per real
+## second (each step is just shorter), so controls stay smooth and responsive in slow motion.
 func _update_time_scale(delta: float) -> void:
-	if _slowmo_timer > 0.0:
-		_slowmo_timer -= delta / maxf(Engine.time_scale, 0.1)
-		if _slowmo_timer <= 0.0:
-			Engine.time_scale = 1.0
-	elif Engine.time_scale < 0.99:
-		Engine.time_scale = lerpf(Engine.time_scale, 1.0, clampf(9.0 * delta, 0.0, 1.0))
+	var target := get_target_time_scale()
+	var now := Engine.time_scale
+	if absf(now - target) < 0.005:
+		Engine.time_scale = target
+		return
+	var real_dt := delta / maxf(now, 0.1)
+	Engine.time_scale = lerpf(now, target, 1.0 - exp(-slowmo_ease * real_dt))
 
 
 func _reset_visual_parts() -> void:
@@ -638,7 +661,6 @@ func _step_intro_beach(delta: float) -> void:
 
 func _enter_paddle(lead_z: float) -> void:
 	Engine.time_scale = 1.0
-	_slowmo_timer = 0.0
 	trick_system.reset_wave()
 	_reset_visual_parts()
 	if vfx != null:
@@ -954,6 +976,8 @@ func _step_carve(delta: float) -> void:
 
 	var sample := wave_surface.sample(wave_z, wave_s)
 	var steer := _map_steer_to_wave(touch_controls.steer_input if touch_controls else Vector2.ZERO, sample)
+	if _lip_slide_timer > 0.0:
+		steer = Vector2(0.75, -0.55)
 	carve_input = steer
 	var steepness: float = sample["steepness"]
 	var curl: float = sample["curl_amount"]
@@ -1004,7 +1028,7 @@ func _step_carve(delta: float) -> void:
 
 	var cav_thresh := _board_fin_cavitation_deg
 	is_fin_drifting = fin_slip_deg >= cav_thresh and speed_z >= bog_speed and back_foot_load > 0.18
-	var over_carving := (fin_slip_deg >= cav_thresh * 1.18 and not is_fin_drifting and speed_z < bog_speed) or (absf(steer.y) > 0.82 and planing_ratio < 0.28)
+	var over_carving := (fin_slip_deg >= cav_thresh * 1.18 and not is_fin_drifting and speed_z < bog_speed) or (absf(steer.y) > 0.82 and planing_ratio < 0.12)
 
 	if over_carving:
 		speed_z = maxf(speed_floor, speed_z - 5.5 * delta)
@@ -1152,8 +1176,11 @@ func _step_carve(delta: float) -> void:
 	elif wave_s >= lip_blowout_s:
 		if speed_z >= min_air_speed_z and s_vel >= 0.08:
 			_launch_air(sample)
-		else:
+		elif float(sample["curl_amount"]) >= tube_caught_inside_curl:
+			# Right under the throwing lip there is no saving it.
 			_enter_wipeout("BLOWN_OVER_LIP")
+		else:
+			_slide_off_lip()
 		return
 	elif sample["is_barrel_zone"] and float(sample["curl_amount"]) >= tube_entry_curl and not _tube_entry_ready(stall_amt):
 		_tube_entry_feedback(stall_amt)
@@ -1194,6 +1221,16 @@ func _step_carve(delta: float) -> void:
 		prompt_updated.emit("SPECIAL ACTIVE — DOUBLE-TAP RIGHT IN AIR FOR CHRIST AIR / BENIHANA!", Color(1.0, 0.86, 0.28))
 	else:
 		prompt_updated.emit("", Color.WHITE)
+
+
+## Reached the lip too slowly to launch: the board slides back down the face instead of wiping out.
+func _slide_off_lip() -> void:
+	_lip_slide_timer = 0.40
+	wave_s = lip_blowout_s - 0.02
+	s_vel = -0.35
+	carve_heading = -0.35
+	_vibrate(14)
+	prompt_updated.emit("TOO SLOW TO LAUNCH — DROP DOWN THE FACE FOR SPEED", Color(1.0, 0.80, 0.40))
 
 
 func _process_timing_pump(steer_y: float, steepness: float, delta: float) -> void:
@@ -1295,7 +1332,8 @@ func _step_barrel(delta: float) -> void:
 		if stalling:
 			_barrel_stall_timer += delta
 	else:
-		speed_z = clampf(speed_z + (2.0 + _com_pos.x * 4.4) * delta, min_speed_z, max_speed_z + _board_speed_bonus)
+		var carry := maxf(0.0, wave_surface.peel_speed - speed_z) * tube_carry
+		speed_z = clampf(speed_z + (2.0 + _com_pos.x * 4.4 + carry) * delta, min_speed_z, max_speed_z + _board_speed_bonus)
 		_barrel_stall_timer = maxf(0.0, _barrel_stall_timer - delta * 1.6)
 
 	# Holding deep inside the barrel charges compressed-mist Tube Spit Boost
@@ -1328,7 +1366,9 @@ func _step_barrel(delta: float) -> void:
 	# The longer (and harder) the hold, the more it is worth.
 	trick_system.w_commitment += (0.55 + pocket_closeness * 0.95) * (1.0 + diff * 0.6) * delta
 
-	if tube_spit_charge >= 0.98:
+	if float(sample["curl_amount"]) >= 1.10:
+		prompt_updated.emit("CURL CLOSING BEHIND YOU — LEAN FORWARD!", Color(1.0, 0.62, 0.34))
+	elif tube_spit_charge >= 0.98:
 		prompt_updated.emit("SPIT BOOST PRIMED — LEAN FORWARD TO BLAST OUT!", Color(0.42, 1.0, 0.92))
 
 	if not sample["is_barrel_zone"]:
@@ -1369,7 +1409,6 @@ func _launch_air(sample: Dictionary) -> void:
 	lip_launch_ready = false
 	_lip_coyote_timer = 0.0
 	is_fin_drifting = false
-	_apex_slowmo_used = false
 	_air_trick_lockout_timer = 0.05
 	_active_face_trick = ""
 	_face_trick_timer = 0.0
@@ -1391,12 +1430,16 @@ func _launch_air(sample: Dictionary) -> void:
 		max_air_height_above_lip_m
 	)
 	var up_boost := sqrt(2.0 * air_gravity * desired_apex_m)
-	# Scale outward projection to the concave wave face width so airs land back in the transition (s ~ 0.35..0.55)
-	var out_boost := clampf(wave_surface.face_width * (0.16 + bottom_turn_charge * 0.07) * _board_air_boost, 1.35, 2.45)
-	_air_vel = Vector3(out_boost, up_boost, speed_z * 0.96)
+	_air_vel = Vector3(0.0, up_boost, speed_z * 0.96)
+	# Aim the arc so a hands-off air comes down mid-face on every break, whatever its height.
+	# The stick then moves the landing up or down from there.
+	var hang := _air_time_to_land()
+	var land_z := wave_z + (_air_vel.z - wave_surface.peel_speed) * hang
+	_air_vel.x = clampf((wave_surface.get_point(land_z, air_landing_target_s).x - _air_pos.x) / maxf(0.4, hang), -2.2, 3.0) # negative on hollow waves, where the lip hangs out past mid-face
 
 	_air_spin_deg = 0.0
 	_target_spin_deg = 0.0
+	_air_spin_armed = false
 	_active_grab_timer = 0.0
 	_active_air_trick = ""
 	_pending_tricks.clear()
@@ -1419,7 +1462,7 @@ func _step_air(delta: float) -> void:
 	var wind_v := wave_surface.get_wind_vector()
 	_air_vel += wind_v * 0.12 * delta
 	# Subtle mid-air body drift lets players pull back onto the upper face or push deeper into transition
-	_air_vel.x = clampf(_air_vel.x - steer.y * 1.4 * delta, 0.6, 3.2)
+	_air_vel.x = clampf(_air_vel.x - steer.y * air_steer_accel * delta, -2.6, 3.6)
 	_air_pos += _air_vel * delta
 
 	# Hard-cap apex height at 8.0 ft (2.44 m) above local lip crest so airs stay grounded and realistic
@@ -1438,21 +1481,23 @@ func _step_air(delta: float) -> void:
 	barrel_depth = lerpf(barrel_depth, 0.0, 8.0 * delta)
 	_update_com_spring(steer * 0.5, 0.88 if _active_grab_timer > 0.0 else 0.58, delta)
 
-	if not _apex_slowmo_used and absf(_air_vel.y) < 1.8 and current_air_height_above_lip > 0.85:
-		_apex_slowmo_used = true
-		_trigger_slowmo(0.84, 0.16)
-
 	var spin_mult := _board_spin_mult * trick_system.get_spin_speed_mult()
-	if absf(_target_spin_deg - _air_spin_deg) > 1.0:
-		_air_spin_deg = move_toward(_air_spin_deg, _target_spin_deg, spin_speed_deg * spin_mult * delta)
-	elif absf(steer.x) > 0.14:
+	# The stick is usually still held over from the take-off turn; don't let that spin the board.
+	if absf(steer.x) < 0.25:
+		_air_spin_armed = true
+	var spin_left := absf(_target_spin_deg - _air_spin_deg)
+	if spin_left > 1.0:
+		# A swiped spin speeds up if needed to come round before touchdown.
+		var need := spin_left / maxf(0.08, _air_time_to_land() * 0.80)
+		_air_spin_deg = move_toward(_air_spin_deg, _target_spin_deg, clampf(need, spin_speed_deg, 1000.0) * spin_mult * delta)
+	elif _air_spin_armed and absf(steer.x) > 0.30:
 		_air_spin_deg += steer.x * manual_air_spin_rate * spin_mult * delta
 		_target_spin_deg = _air_spin_deg
 	elif _air_vel.y < -1.0:
 		# Subtle snap-spin landing assist when approaching clean alignment
 		var wrap_err := fposmod(_air_spin_deg + 180.0, 360.0) - 180.0
-		if absf(wrap_err) <= 28.0:
-			_air_spin_deg -= wrap_err * clampf(8.0 * delta, 0.0, 1.0)
+		if absf(wrap_err) <= landing_assist_deg:
+			_air_spin_deg -= wrap_err * clampf(9.0 * delta, 0.0, 1.0)
 			_target_spin_deg = _air_spin_deg
 
 	_active_grab_timer = maxf(0.0, _active_grab_timer - delta)
@@ -1468,14 +1513,24 @@ func _step_air(delta: float) -> void:
 
 	if _air_vel.y < 0.0:
 		var land_s := _find_nearest_s(wave_z, _air_pos.x)
+		if land_s > 0.72:
+			# On hollow waves the lip folds out over the face; if there is open face below, land on that.
+			var face_s := _find_nearest_s(wave_z, _air_pos.x, 0.70)
+			if absf(wave_surface.get_point(wave_z, face_s).x - _air_pos.x) < 0.35:
+				land_s = face_s
 		var land_sample := wave_surface.sample(wave_z, land_s)
 		if _air_pos.y <= land_sample["position"].y + 0.28:
 			_resolve_air_landing(land_s)
 
 
+## Seconds (game time) until the board comes back down to mid-face height.
+func _air_time_to_land() -> float:
+	var drop := _air_pos.y - wave_surface.get_point(_air_pos.z, 0.45).y
+	var disc := _air_vel.y * _air_vel.y + 2.0 * air_gravity * maxf(0.0, drop)
+	return maxf(0.0, (_air_vel.y + sqrt(disc)) / air_gravity)
+
+
 func _resolve_air_landing(land_s: float) -> void:
-	Engine.time_scale = 1.0
-	_slowmo_timer = 0.0
 	current_air_height_above_lip = 0.0
 
 	if land_s < min_landing_face_s:
@@ -1780,11 +1835,11 @@ func _align_to_surface(sample: Dictionary, vertical_vel: float, rail_roll: float
 	global_basis = global_basis.slerp(target_basis, 0.28).orthonormalized()
 
 
-func _find_nearest_s(z: float, target_x: float) -> float:
+func _find_nearest_s(z: float, target_x: float, max_s: float = 0.80) -> float:
 	var best_s := 0.4
 	var best_dist := INF
 	for i in range(18):
-		var s := float(i) / 17.0 * 0.80
+		var s := float(i) / 17.0 * max_s
 		var px := wave_surface.get_point(z, s).x
 		var d := absf(px - target_x)
 		if d < best_dist:
@@ -1795,7 +1850,6 @@ func _find_nearest_s(z: float, target_x: float) -> float:
 
 func _enter_wipeout(reason: String) -> void:
 	Engine.time_scale = 1.0
-	_slowmo_timer = 0.0
 	_finalize_wave_score(true, reason)
 	trick_system.reset_special()
 	trick_system.combo_score = 0

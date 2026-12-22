@@ -161,7 +161,9 @@ func _input(event: InputEvent) -> void:
 					queue_redraw()
 
 
-func _process(delta: float) -> void:
+func _process(scaled_delta: float) -> void:
+	# Thumbs live in real time: hold/flick timing must not stretch in slow motion.
+	var delta := scaled_delta / maxf(Engine.time_scale, 0.1)
 	var needs_redraw := false
 	if _tap_ripple_timer > 0.0:
 		_tap_ripple_timer = maxf(0.0, _tap_ripple_timer - delta)

@@ -51,3 +51,10 @@ bash tests/run_all.sh              # must be green before you start
 - Board sits in the water; wake visible on both renderers.
 - No control inversion when the camera changes.
 - Determinism: same swell + same inputs → identical result (there are tests for this; keep them passing).
+
+## Mechanics simulator
+
+`godot --headless --script tools/mechanics_sim.gd -- 60` rides each break 60 times with a simulated
+casual player (0.2 s reaction delay, noisy thumbs) and prints ride length, airs landed, tubes made and
+what ended each ride. Run it before and after any change to riding, airs, tubes or obstacles.
+Reference after the slow-motion pass: ~13 s rides, ~99% of simple airs landed, ~60% of tubes ridden out clean.
